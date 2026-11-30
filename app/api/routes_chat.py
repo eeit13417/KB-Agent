@@ -1,9 +1,11 @@
 import json
+import logging
 import time
 import uuid
 from collections.abc import Iterator
 from datetime import datetime, timezone
 
+import groq
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
@@ -17,6 +19,8 @@ from app.rag.versions import search_scope
 from app.schemas import Citation, ChatRequest
 from app.trace import ChatTrace, cost_usd, prompt_version, write_trace
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
 
 BUSY_MESSAGE = "The assistant is busy right now. Please try again in a few minutes."
@@ -24,8 +28,14 @@ ERROR_MESSAGE = "Something went wrong while answering. Please try again."
 
 
 def user_error_message(exc: Exception) -> str:
-    """Spec: docs/specs/chat-errors.md"""
-    raise NotImplementedError
+    """The message shown to the user when answering fails.
+
+    Never includes the exception's own text: provider messages carry account details
+    (the Groq organization id) and are not written for users.
+    """
+    if isinstance(exc, groq.RateLimitError):
+        return BUSY_MESSAGE
+    return ERROR_MESSAGE
 
 
 def sse(payload: dict) -> str:
@@ -111,8 +121,12 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             error = "client disconnected"
             raise
         except Exception as exc:
+            # The response has already started, so an HTTP error status is no longer
+            # possible: log the details, tell the client in an error event, and end the
+            # stream cleanly without a done event.
             error = f"{type(exc).__name__}: {exc}"
-            raise
+            logger.exception("Answer generation failed (request %s)", request_id)
+            yield sse({"type": "error", "message": user_error_message(exc)})
         finally:
             # One trace per request, however the stream ended; write_trace never raises.
             write_trace(build_trace("".join(parts), first_token_ms, stats, error))
