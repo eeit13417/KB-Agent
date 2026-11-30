@@ -19,6 +19,14 @@ from app.trace import ChatTrace, cost_usd, prompt_version, write_trace
 
 router = APIRouter()
 
+BUSY_MESSAGE = "The assistant is busy right now. Please try again in a few minutes."
+ERROR_MESSAGE = "Something went wrong while answering. Please try again."
+
+
+def user_error_message(exc: Exception) -> str:
+    """Spec: docs/specs/chat-errors.md"""
+    raise NotImplementedError
+
 
 def sse(payload: dict) -> str:
     # Answers contain newlines, which would break raw SSE framing, so send JSON.
