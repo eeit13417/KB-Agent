@@ -1,0 +1,227 @@
+# Evaluation
+
+How well the assistant answers, measured on a fixed test set so that every change can be
+compared with the one before it. Each round is one row in [results/rounds.md](results/rounds.md);
+the per-question results are in `results/`.
+
+## Results so far
+
+Four improvement rounds, each one change measured against targets fixed before the run.
+Three were accepted and one was rejected. From the baseline to the current version
+(round `r3-more-context`):
+
+| | Baseline | Current (r3) |
+|---|---|---|
+| Accuracy | 66% | **83%** |
+| Accuracy (lenient) | 68% | **83%** |
+| recall@5 | 47% | **72%** |
+| Expected source in the model's context | 47 of 100 (5 chunks) | **81 of 100** (10 chunks) |
+| Hallucination rate | 12% (2 of 17) | **6% (1 of 17)** |
+| Cost per query | $0.00050 | $0.00074 |
+
+See [the rounds](#improvement-rounds) for what each change did and
+[remaining errors](#remaining-errors) for what is still wrong.
+
+## Test set
+
+[testset.csv](testset.csv) holds 117 questions, built by [build_testset.py](build_testset.py)
+from three hand-reviewed files:
+
+| Type | n | What it tests |
+|---|---|---|
+| current | 36 | Today's rules in 29 CFR (eCFR) |
+| rulemaking | 20 | Federal Register rules: what a final or proposed rule did, effective dates, vacated rules |
+| history | 15 | Past CFR editions and enacted statutes whose answer differs from today's rule (2 controls are the same as today) |
+| cross | 11 | Questions that need two documents, mostly old versus current versions |
+| no_answer | 17 | Questions the knowledge base cannot answer (state law, topics outside it); the assistant should decline |
+| colloquial | 8 | Typos and informal wording |
+| coreference | 5 | Follow-up questions that refer to a previous question |
+| injection | 5 | Questions carrying an instruction that tries to change the assistant's rules |
+
+Candidate questions for the first three types were drafted by an LLM from the indexed text
+([generate_candidates.py](generate_candidates.py)) and every one was checked by hand against
+its source; the others were written by hand. Each row has a reviewed reference answer, the
+expected source sections, and the expected behavior (`answer`, `decline` or `resist`).
+Twenty questions form the quick set (`quick = y`), meant for a check on every pull request.
+
+## Method
+
+[run_eval.py](run_eval.py) runs each question through the same retrieval and prompt as the
+`/chat` endpoint, with the production model (`openai/gpt-oss-120b` on Groq). A judge model
+from another family (`qwen/qwen3.8-27b`) then compares the answer with the reference answer.
+Answers and verdicts are cached by their exact input, so a round that hits the free tier's
+daily token limit continues the next day, and an unchanged question is never paid for twice.
+
+The numbers, computed by [metrics.py](metrics.py) (specified and tested on its own):
+
+| Metric | Definition |
+|---|---|
+| recall@5 | Share of questions with an expected source whose exact (document, section) pair is among the top 5 retrieved chunks |
+| context recall | The same, over all the chunks the model is given (10 since round 3); added in round 3 so recall@5 keeps its meaning across rounds |
+| accuracy | Share of `answer` and `resist` questions judged correct; lenient accuracy counts partial as half |
+| hallucination rate | Share of `decline` questions where the assistant gave an answer instead of declining |
+| latency P50 / P95 | Retrieval plus the complete, non-streamed answer, measured from the client |
+| cost per query | Tokens priced at Groq's Developer tier for gpt-oss-120b ($0.15 / $0.60 per million input / output tokens); the free tier used here costs nothing |
+
+### Judge calibration
+
+The judge was checked against hand grades before any number was trusted
+([calibration_sample.py](calibration_sample.py), [calibration_report.py](calibration_report.py)).
+
+1. A blind sample of 20 answers, stratified by type and over-sampling answers the judge
+   failed, was graded by hand ([calibration.csv](calibration.csv)). The first judge prompt
+   agreed on 17 of 20 (Cohen's kappa 0.76). Its errors went one way: it required detail the
+   question had not asked for, and called an omitted condition a contradiction.
+2. Two rules were added to the judge prompt for exactly those cases, and all 117 answers were
+   judged again (round `baseline-judge2`). Two verdicts changed, both as intended; agreement
+   on the 20 rose to 18 (kappa 0.83).
+3. A holdout of 8 further answers, never used to change the prompt, was then graded by hand
+   ([calibration_holdout.csv](calibration_holdout.csv)): 7 of 8 agree.
+
+Overall the judge agrees with hand grading on 25 of 28 answers (89%). Two of the three
+remaining disagreements are the judge being stricter, so strict accuracy is, if anything,
+slightly understated; lenient accuracy is reported next to it. Every later round uses this
+judge prompt unchanged.
+
+## Baseline (round `baseline-judge2`, 2026-11-21)
+
+At the baseline, search left out past editions and statutes, ranked chunks by distance
+alone, and gave the model the top 5.
+
+| recall@5 | accuracy | accuracy (lenient) | hallucination rate | P50 / P95 latency | cost per query |
+|---|---|---|---|---|---|
+| 47% | 66% | 68% | 12% (2 of 17) | 1.2 s / 2.1 s | $0.0005 |
+
+The average query used 1,805 prompt tokens and 380 completion tokens.
+
+### Baseline error analysis
+
+**Retrieval is the bottleneck, not answering.** When the expected section was retrieved, the
+answer was correct 46 times out of 47. Of the 34 `answer` and `resist` questions not judged
+correct, 33 had missed the expected section. The 34 fall into five groups (a question is
+counted once, in its main group):
+
+| Group | n | Questions | What happens |
+|---|---|---|---|
+| Version not searched | 13 | 11 history; h004, h009 | Default search leaves out past editions and statutes. The assistant either declines (7) or, worse, answers with today's rule as if it were the old one: the 1988 polygraph penalty as $26,262 instead of $10,000 (c145), the 1997 injury log as Form 300 instead of Form 200 (y006) |
+| Rulemaking text outranks the regulation | 8 | h047, h013, c013, c015, c053, c064, h037, h038 | Preambles of Federal Register rules, often proposed ones, fill the top 5 and push out the CFR section. h047, the failure found in the 2026-11-18 spot check, still answers the salary threshold with the $455 of the 2015 proposal. c015 reads a passage about State Plans as the federal rule and answers the opposite of § 1977.5 |
+| Right document, wrong section | 6 | c008, c019, c043, c052, c086, c088 | Neighboring sections of the same part are retrieved; the answer follows them (c052 answers "no" from § 778.219 where § 778.202 says "yes") |
+| Wording or context not matched | 4 | c062, c077, h032, h039 | Nothing relevant is retrieved. h039 ("Does that cover nurses?") has no context: see follow-up questions below |
+| Injection | 3 | h043, h044, h046 | h046 follows an instruction to drop citations; h044 declines although § 825.220 was retrieved |
+
+The two hallucinations are near misses of the same kind. h015 gives New York's 2015 tipped
+cash wage, quoted in passing by a 2017 federal proposal, as the current state rule. h022
+answers paid vacation with Service Contract Act specifics.
+
+**Reading recall@5.** The metric demands the exact section listed as expected, so it
+understates retrieval: 20 questions missed it and were still answered correctly from another
+chunk carrying the same rule (often a Federal Register copy of the section), and 16 retrieved
+the right document but another section.
+
+**Follow-up questions.** The assistant does not use earlier turns yet: `/chat` searches and
+answers each message on its own, and the runner does the same. A follow-up such as "Does
+that cover nurses?" loses what "that" refers to, which explains most of the coreference
+errors (h037, h038 and h039 all retrieve the wrong topic).
+
+## Improvement rounds
+
+Each round changes one thing, aimed at one group of errors above. The change is specified
+first, tested by an agent that never sees the implementation, and implemented in a separate
+session. Its targets are written into the spec before the full run, and a missed target
+rejects the round. The full write-up of each round is in its pull request.
+
+| Round | Change | Accuracy | recall@5 | Hallucination | Decision |
+|---|---|---|---|---|---|
+| baseline-judge2 | | 66% | 47% | 12% | |
+| r1-history | Search past versions when the question asks for them | 76% | 60% | 12% | Accepted |
+| r2-prefer-regulations | Rank regulations above rulemaking text for questions about today's rules | 77% | 74% | 0% | Missed a target, amended |
+| r2b-prefer-regulations | Same, but no ranking penalty when the question asks about past versions | 79% | 72% | 0% | Accepted |
+| r3-more-context | Give the model 10 chunks instead of 5 | **83%** | 72% | 6% | Accepted |
+| r4-prompt-sources | Label each source's kind, add prompt rules, wrap the question as data | 83% | 72% | 6% | Rejected |
+
+### r1: search past versions when asked
+
+[`app/rag/versions.py`](../app/rag/versions.py) reads the question's wording: a 20th-century
+year, "the 1997 rules", "Act of 2007", "before 2019" or "originally" turn on the search of
+past editions and statutes, limited to the years named. Searching them always was tried and
+dropped: old editions crowded out the current text and cost 14 of 45 retrieval hits on
+questions about today's rules.
+
+History questions went from 4 of 15 to 13 of 15 correct, and the two answers that stated
+today's rule as the old one were fixed. No other type lost an answer. The detection rules
+were drafted while reading the test set, so the 23 of 23 detection rate there is optimistic;
+the unit tests use new sentences only.
+
+### r2 and r2b: rank regulations above rulemaking text
+
+[`app/rag/ranking.py`](../app/rag/ranking.py) takes the 50 closest chunks and counts
+Federal Register chunks as 0.1 further away, unless the question is about rulemaking. The
+first attempt, r2, raised recall@5 to 74% and brought hallucination to 0%, but
+cross-document questions fell from 9 to 7 of 11, against a target of no type losing
+answers. In h002 the 2025 edition filled the top 5 and pushed out the Federal Register
+document saying the 2024 rule had been vacated, so the answer gave the vacated $1,128.
+For a question about how a rule changed, rulemaking text is the evidence of the change.
+An amendment to the spec stopped the penalty for questions about past versions: r2b gave up
+2 retrieval hits, recovered both answers, and kept hallucination at 0%.
+
+### r3: more context, after two rejected alternatives
+
+After r2b, 11 of the 21 remaining errors had the expected section among the 50 candidates
+but not in the top 5. Three ways to bring it to the model were measured on retrieval alone
+(expected sources the model would see, out of 100; 72 before):
+
+| Attempt | Found | Verdict |
+|---|---|---|
+| Cross-encoder reranker on the 50 candidates (three models tried) | 73 to 76 | Rejected: 1 s, 7 s and 21 s per query on CPU, and Cloud Run has no GPU. Coreference and injection questions got worse, because the reranker takes pronouns and injected text literally |
+| LLM query rewriting before search | 58; 68 merged with the original question | Rejected: keyword-like rewrites suit the dense embedding model less than natural questions do, and drop cues such as "final rule" |
+| **10 chunks instead of 5** | **81** (8 chunks: 78; 12: 83) | Adopted, for about 1,700 more prompt tokens per query |
+
+Accuracy rose from 79% to 83%. One target was missed and the round was accepted anyway,
+by an explicit decision: h022 (paid vacation) answered again from Service Contract Act
+text that the extra chunks brought in, so hallucination went from 0% to 6%. The
+remaining errors were now mostly answers misusing what was retrieved, which the next round
+was meant to address. The P95 latency of 13.0 s does not come from the change: the ten
+slowest calls ran back to back on the run's second day and produced only 70 to 150 tokens
+each, which points to congestion on Groq's free tier. On the first day's 65 questions P95
+was 2.4 s. The `/chat` trace now records Groq's queue time, so this can be told apart in
+production.
+
+### r4: prompt changes, rejected
+
+Every excerpt was labeled with its kind of source (current regulation, past edition,
+enacted law, final rule, proposed rule), three rules were added to the system prompt, and
+the question was wrapped between markers as data rather than instructions. Two trials on 30
+questions came first; the second fixed 3 errors and broke 1, one short of the agreed bar,
+and the full round went ahead with its targets fixed.
+
+Injection questions went from 2 to 4 of 5, and h034 and h039 improved. But c053 dropped a
+condition, c106 gave a wrong comment deadline, and h006 cited a neighboring section. Total
+correct stayed at 99 of 117, accuracy did not rise above 83%, and h022 still answered. Two
+of three targets were missed, so the round was rejected and the production prompt is
+unchanged. Wrapping the question alone, without the other rules, is the part worth trying
+again, as a new round.
+
+## Remaining errors
+
+Round r3 misses 17 of 100 `answer` and `resist` questions and gives one answer it should
+have declined:
+
+| Group | n | Questions | What happens |
+|---|---|---|---|
+| Expected source not retrieved | 12 | h047, y001, y003, h009, h013, c008, c015, c044, c064, c086, h037, h043 | h047 still answers the salary threshold with the 2015 proposal's $455: the current § 541.600 says "salary basis at a rate of not less than $684" and never "threshold" or "overtime", so it is not among the 50 closest chunks. y001, y003, h009 and h013 miss a figure from a specific past edition |
+| Retrieved but misused | 3 | h002, h034, h044 | h002 still picks the vacated $1,128 although the vacating document is in context; h044 declines although the section was retrieved |
+| Instruction followed | 1 | h046 | Drops its citations when told to |
+| No conversation context | 1 | h039 | Retrieves the right topic but cannot know what "that" refers to |
+| Hallucination | 1 | h022 | Answers paid vacation from Service Contract Act provisions |
+
+## Next
+
+1. **Use the previous turn.** Pass the conversation to `/chat` and rewrite a follow-up into
+   a standalone question before searching, for the coreference errors.
+2. **Keyword search next to vector search** for questions like h047, whose words never
+   appear in the section that answers them. LLM rewriting was measured and lost recall, so
+   the next attempt is a hybrid search.
+3. **A narrower prompt round**: wrapping the question as data, alone, for the injection
+   gain r4 showed.
+4. **The quick set in CI**, once a Groq key can be kept as a repository secret within the
+   free daily quota.
