@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 BUSY_MESSAGE = "The assistant is busy right now. Please try again in a few minutes."
-ERROR_MESSAGE = "Something went wrong while answering. Please try again."
+ERROR_MESSAGE = "CI break test: this text no longer matches the spec."
 
 
 def user_error_message(exc: Exception) -> str:

@@ -48,7 +48,7 @@ export async function streamChat(token, question, { onCitations, onToken }) {
       if (event.type === "citations") onCitations(event.items);
       if (event.type === "token") onToken(event.text);
       // The server failed mid-answer; Chat.jsx shows this message as an error bubble.
-      if (event.type === "error") throw new Error(event.message);
+      if (event.type === "error") throw new Error(event.message;
     }
   }
 }
