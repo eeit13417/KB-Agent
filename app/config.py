@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     chunk_overlap: int = 80
     top_k: int = 10  # chunks given to the model; round r3 measured 5 against 10
 
+    # Chunks found by a hypothetical passage, added after the top_k (docs/specs/current-rule-retrieval.md)
+    hyde_model: str = "qwen/qwen3.8-27b"
+    hyde_extra: int = 5  # 0 turns the passage search off
+
     # Trace of /chat requests (docs/specs/chat-trace.md)
     trace_file: str = ""  # also append traces to this JSONL file when set (local use)
     trace_questions: bool = False  # keep question text in traces (off in production)

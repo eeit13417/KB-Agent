@@ -66,6 +66,21 @@ def adjusted_distance(distance: float, status: str, prefer_regulations: bool) ->
     return distance
 
 
+def prefer_regulations(question: str) -> bool:
+    """Spec: docs/specs/current-rule-retrieval.md"""
+    raise NotImplementedError
+
+
+def is_proposed_rule(title: str) -> bool:
+    """Spec: docs/specs/current-rule-retrieval.md"""
+    raise NotImplementedError
+
+
+def append_extra(base: Sequence[T], extra: Sequence[T], n: int) -> list[T]:
+    """Spec: docs/specs/current-rule-retrieval.md"""
+    raise NotImplementedError
+
+
 def rank(chunks: Sequence[T], question: str, top_k: int) -> list[T]:
     """The top_k chunks by adjusted distance (stable), as the same unchanged objects."""
     # Rulemaking text is the evidence of how a rule changed, so questions about past
