@@ -1,13 +1,20 @@
 """Turn retrieved chunks into a streamed, cited answer."""
 
+from __future__ import annotations
+
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
 from groq import Groq
 
 from app.config import settings
-from app.rag.retriever import RetrievedChunk
+
+if TYPE_CHECKING:
+    # Type hints only: the retriever imports app.rag.hyde, which imports get_client from
+    # here, so a runtime import would be a cycle.
+    from app.rag.retriever import RetrievedChunk
 
 SYSTEM_PROMPT = """You are a support assistant for U.S. federal labor regulations.
 

@@ -5,7 +5,7 @@ turn), answer with the production prompt and model, then have a judge model from
 family grade the answer against the reviewed expected answer.
 
 Groq's free tier allows about 200K tokens a day per model, less than a full run needs, so
-every answer and every verdict is cached under eval/.cache/. When the daily limit is hit
+every answer, verdict and search passage (HyDE) is cached under eval/.cache/. When the daily limit is hit
 the run stops; run the same command the next day and it continues where it stopped. The
 summary is written only once every selected question has a verdict.
 
@@ -25,10 +25,12 @@ from datetime import date
 
 from groq import RateLimitError
 
+import app.rag.retriever
 from app.config import settings
 from app.db import SessionLocal
 from app.ingest.embedder import embed_query
 from app.rag.generator import NO_ANSWER, build_messages, get_client
+from app.rag.hyde import HYDE_PROMPT, hypothetical_passage
 from app.rag.retriever import search
 from eval.metrics import document_hit, parse_sources, query_cost, source_hit, summarize
 
@@ -106,6 +108,45 @@ def cached_call(kind: str, payload: dict, call) -> dict:
     return result
 
 
+class CachedPassages:
+    """Stands in for app.rag.retriever.passage_or_none during a run, so search passages are
+    cached like answers and verdicts (docs/specs/current-rule-retrieval.md).
+
+    A daily limit raises StopRun instead of searching without a passage. Other errors give
+    None, as in production. `seconds` is the passage call's own duration and `spent` the
+    wall time spent in here (cache lookup and pause included) since the last reset, so the
+    runner can count the first and leave out the second.
+    """
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.seconds = 0.0
+        self.spent = 0.0
+
+    def __call__(self, question: str) -> str | None:
+        entered = time.perf_counter()
+        payload = {"model": settings.hyde_model, "prompt": HYDE_PROMPT, "question": question}
+
+        def call() -> dict:
+            started = time.perf_counter()
+            text = hypothetical_passage(question)
+            return {"text": text, "seconds": time.perf_counter() - started}
+
+        try:
+            entry = cached_call("hyde", payload, call)
+        except StopRun:
+            raise
+        except Exception as exc:  # passage_or_none never fails a search
+            print(f"    hyde: failed, searching with the question only: {str(exc)[:200]}")
+            return None
+        finally:
+            self.spent += time.perf_counter() - entered
+        self.seconds += entry["seconds"]
+        return entry["text"].strip() or None
+
+
 def answer(question: str, chunks) -> dict:
     if not chunks:  # same short-cut as stream_answer
         return {"text": NO_ANSWER, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0}
@@ -170,15 +211,19 @@ def main() -> None:
     print(f"{len(rows)} questions; answering with {settings.groq_model}, judging with {JUDGE_MODEL}")
 
     embed_query("warm up")  # load the embedding model before timing anything
+    passages = CachedPassages()
+    app.rag.retriever.passage_or_none = passages
     results, stopped = [], None
     with SessionLocal() as session:
         for i, row in enumerate(rows, 1):
-            started = time.perf_counter()
-            chunks = search(session, row["question"])
-            retrieval_s = time.perf_counter() - started
-            expected = parse_sources(row["expected_sources"])
-            retrieved = [(c.title, c.article_no) for c in chunks]
             try:
+                passages.reset()
+                started = time.perf_counter()
+                chunks = search(session, row["question"])
+                # The passage call's own duration counts; its cache lookup and pause do not.
+                retrieval_s = time.perf_counter() - started - passages.spent + passages.seconds
+                expected = parse_sources(row["expected_sources"])
+                retrieved = [(c.title, c.article_no) for c in chunks]
                 reply = answer(row["question"], chunks)
                 verdict = judge(row, reply["text"])
             except StopRun as exc:
@@ -188,7 +233,7 @@ def main() -> None:
             results.append({
                 "id": row["id"], "type": row["type"], "expected_behavior": row["expected_behavior"],
                 "recall_hit": source_hit(expected, retrieved) if expected else None,
-                # Hit anywhere in what the model was given (top_k chunks), next to recall@5.
+                # Hit anywhere in what the model was given (top_k plus passage chunks), next to recall@5.
                 "context_hit": source_hit(expected, retrieved, k=len(retrieved)) if expected else None,
                 "document_hit": document_hit(expected, retrieved) if expected else None,
                 "verdict": verdict["verdict"], "reason": verdict["reason"],
@@ -239,7 +284,7 @@ def report(args, results: list[dict]) -> None:
     print(f"\n{label}: {summary['n']} questions -> {out}")
     print(line.strip())
     with_context = [r["context_hit"] for r in results if r["context_hit"] is not None]
-    print(f"context recall (expected source anywhere in the {settings.top_k} chunks given): "
+    print(f"context recall (expected source anywhere in the up to {settings.top_k + max(settings.hyde_extra, 0)} chunks given): "
           f"{sum(with_context)}/{len(with_context)}")
     print("\nby type        n  accuracy")
     for kind, stats in sorted(summary["by_type"].items()):

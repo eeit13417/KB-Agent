@@ -5,7 +5,7 @@ Spec: docs/specs/current-rule-retrieval.md
 
 import logging
 
-from app.config import settings  # noqa: F401  (used by the implementation)
+from app.config import settings
 from app.rag.generator import get_client  # noqa: F401  (imported by name so tests can patch it)
 
 logger = logging.getLogger(__name__)
@@ -16,10 +16,27 @@ Question: {question}"""
 
 
 def hypothetical_passage(question: str) -> str:
-    """Spec: docs/specs/current-rule-retrieval.md"""
-    raise NotImplementedError
+    """A short regulation-style passage answering the question, used only to search.
+
+    Errors from the client are raised unchanged.
+    """
+    response = get_client().chat.completions.create(
+        model=settings.hyde_model,
+        messages=[{"role": "user", "content": HYDE_PROMPT.format(question=question)}],
+        temperature=0,
+        max_completion_tokens=250,
+        reasoning_effort="none",
+    )
+    content = response.choices[0].message.content
+    return "" if content is None else content.strip()
 
 
 def passage_or_none(question: str) -> str | None:
-    """Spec: docs/specs/current-rule-retrieval.md"""
-    raise NotImplementedError
+    """The passage, or None when it fails or is empty. Never raises, so a failed passage
+    cannot fail a search."""
+    try:
+        passage = hypothetical_passage(question)
+    except Exception:
+        logger.warning("hypothetical passage failed; searching with the question only", exc_info=True)
+        return None
+    return passage or None
