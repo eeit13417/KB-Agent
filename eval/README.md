@@ -218,16 +218,24 @@ to 84% (lenient 86%). h047 no longer gives the proposal's $455: it answers $684,
 judged partial for leaving out the lower thresholds for U.S. territories. Six answers were
 fixed (c015, c086, h034, h044, y001, y003) and five lost (c043, c106, c145, h004, h006).
 Cross-document questions lost two of them, h004 and h006, against a target of at most one
-per type, so the round was rejected.
+per type, so the round was rejected. The targets were not changed after seeing the results.
 
-Both losses look like verdict variance rather than an effect of the change. Both ask about
-past versions, so no proposed rule was left out, and their first 10 chunks are identical to
-r3's. The answers say nearly the same as r3's: h004 omits the 1990 step of $3.80, as r3's
-answer did, and is now judged partial; h006 cites § 553.24, as r3's answer did, and is now
-marked down because the reference lists § 553.21 (r4 marked the same citation down). The
-targets were not changed after seeing the results. The next step is to measure how much
-verdicts vary on unchanged answers, set the per-type target from that, and run the same code
-again as a new round.
+**How much of that is chance.** To separate the change from run-to-run variation, r3's code
+was run three more times with empty caches, and the first of those runs was judged twice
+more. The judge gave the same verdict on all 117 answers every time: at temperature 0 it is
+consistent. The answers are not. The answer model runs at temperature 0.2, and r3's
+unchanged code scored 99, 102, 100 and 100 correct over the four runs, each type moving by at
+most one. r5's 100 is no gain over r3's code.
+
+Counting only questions on which all four r3 runs agree, r5 fixed four (c015, c086, y001,
+y003, wrong in every r3 run) and broke four (c043, c106, c145, h006, correct in every r3
+run). Of the two cross-document losses, h004 is chance (correct in one r3 run of four) and
+h006 is a real loss. Three of the four broken questions are not about today's rules, so no
+proposed rule was left out for them; the chunks added from the passage are the likely cause.
+c145, about the polygraph penalty under the 1988 law, now answers with today's $19,787.
+
+A single run cannot show a difference this small, so rounds from here on are compared over
+several runs.
 
 The P95 latency of 3.0 s, against 13.0 s in r3, comes from the account moving to Groq's
 Developer tier before this run, not from the change.
