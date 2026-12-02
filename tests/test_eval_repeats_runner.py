@@ -202,9 +202,10 @@ def test_cached_call_sleeps_pause_only_after_real_call(env):
     assert call.count == 2
     assert env.sleeps == [0.25, 0.25]
 
+    # Run 1 again: a cache hit, so no call and no sleep.
     run_eval.cached_call("answers", payload, call)
-    assert call.count == 1
-    assert env.sleeps == [0.25]
+    assert call.count == 2
+    assert env.sleeps == [0.25, 0.25]
 
 
 def test_pause_default_is_one():
