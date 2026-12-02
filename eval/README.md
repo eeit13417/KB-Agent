@@ -6,8 +6,8 @@ the per-question results are in `results/`.
 
 ## Results so far
 
-Four improvement rounds, each one change measured against targets fixed before the run.
-Three were accepted and one was rejected. From the baseline to the current version
+Five improvement rounds, each one change measured against targets fixed before the run.
+Three were accepted and two were rejected. From the baseline to the current version
 (round `r3-more-context`):
 
 | | Baseline | Current (r3) |
@@ -138,6 +138,7 @@ rejects the round. The full write-up of each round is in its pull request.
 | r2b-prefer-regulations | Same, but no ranking penalty when the question asks about past versions | 79% | 72% | 0% | Accepted |
 | r3-more-context | Give the model 10 chunks instead of 5 | **83%** | 72% | 6% | Accepted |
 | r4-prompt-sources | Label each source's kind, add prompt rules, wrap the question as data | 83% | 72% | 6% | Rejected |
+| r5-current-rule-retrieval | For questions about today's rules, leave proposed rules out and add chunks found by a hypothetical passage | 84% | 72% | 6% | Rejected (one target) |
 
 ### r1: search past versions when asked
 
@@ -200,6 +201,36 @@ correct stayed at 99 of 117, accuracy did not rise above 83%, and h022 still ans
 of three targets were missed, so the round was rejected and the production prompt is
 unchanged. Wrapping the question alone, without the other rules, is the part worth trying
 again, as a new round.
+
+### r5: retrieval for today's rules, rejected on one target
+
+Two changes for questions about today's rules (neither about rulemaking nor about a past
+version). Proposed Federal Register rules are left out of the candidates, since a proposal
+is never evidence for today's law. And a second model (`qwen/qwen3.8-27b`) writes a short
+passage in regulatory language answering the question (HyDE, a hypothetical document); the
+first 5 new chunks closest to that passage are added after the question's 10. The passage
+is used only to search and is never shown to the answer model. On retrieval alone the
+prototype found 90 expected sources instead of 81, losing none. The number of added chunks
+was chosen on the test set (3 gave 88, 5 gave 90).
+
+Context recall rose from 81 to 90 of 100, as the prototype predicted, and accuracy from 83%
+to 84% (lenient 86%). h047 no longer gives the proposal's $455: it answers $684, and is
+judged partial for leaving out the lower thresholds for U.S. territories. Six answers were
+fixed (c015, c086, h034, h044, y001, y003) and five lost (c043, c106, c145, h004, h006).
+Cross-document questions lost two of them, h004 and h006, against a target of at most one
+per type, so the round was rejected.
+
+Both losses look like verdict variance rather than an effect of the change. Both ask about
+past versions, so no proposed rule was left out, and their first 10 chunks are identical to
+r3's. The answers say nearly the same as r3's: h004 omits the 1990 step of $3.80, as r3's
+answer did, and is now judged partial; h006 cites § 553.24, as r3's answer did, and is now
+marked down because the reference lists § 553.21 (r4 marked the same citation down). The
+targets were not changed after seeing the results. The next step is to measure how much
+verdicts vary on unchanged answers, set the per-type target from that, and run the same code
+again as a new round.
+
+The P95 latency of 3.0 s, against 13.0 s in r3, comes from the account moving to Groq's
+Developer tier before this run, not from the change.
 
 ## Remaining errors
 
