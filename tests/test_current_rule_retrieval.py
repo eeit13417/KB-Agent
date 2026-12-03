@@ -132,12 +132,12 @@ def test_hyde_prompt_has_exactly_one_question_field():
 
 
 def test_hyde_setting_defaults():
-    """AC-4: hyde_model defaults to "qwen/qwen3.8-27b" and hyde_extra to 5.
+    """AC-4: hyde_model defaults to "qwen/qwen3.8-27b" and hyde_extra to 0 (amendment 1).
 
     Checked on the declared field defaults so a local .env or environment variable cannot
     change the result."""
     assert Settings.model_fields["hyde_model"].default == "qwen/qwen3.8-27b"
-    assert Settings.model_fields["hyde_extra"].default == 5
+    assert Settings.model_fields["hyde_extra"].default == 0
 
 
 # --- AC-5 ------------------------------------------------------------------------------
