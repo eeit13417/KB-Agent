@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.models import User
 from app.api.deps import get_db, get_current_user
 from app.config import settings
+from app.limits import LimitExceeded, admit, settle  # noqa: F401  (stub: used once implemented)
 from app.rag.generator import NO_ANSWER, AnswerStats, stream_answer
 from app.rag.ranking import about_rulemaking
 from app.rag.retriever import search

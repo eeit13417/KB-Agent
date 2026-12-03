@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     hyde_model: str = "qwen/qwen3.8-27b"
     hyde_extra: int = 0  # 0 turns the passage search off; round r6 measured it off
 
+    # Limits on /chat (docs/specs/rate-limit.md); 0 rejects every request
+    rate_limit_per_minute: int = 5  # per user
+    rate_limit_per_day: int = 50  # per user, UTC day
+    daily_budget_usd: float = 0.5  # whole site, UTC day
+
     # Trace of /chat requests (docs/specs/chat-trace.md)
     trace_file: str = ""  # also append traces to this JSONL file when set (local use)
     trace_questions: bool = False  # keep question text in traces (off in production)
