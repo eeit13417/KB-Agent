@@ -243,7 +243,8 @@ was run three more times with empty caches, and the first of those runs was judg
 more. The judge gave the same verdict on all 117 answers every time: at temperature 0 it is
 consistent. The answers are not. The answer model runs at temperature 0.2, and r3's
 unchanged code scored 99, 102, 100 and 100 correct over the four runs, each type moving by at
-most one. r5's 100 is no gain over r3's code.
+most one (one answer of the third run went unjudged and counts as not correct). r5's 100 is
+no gain over r3's code.
 
 Counting only questions on which all four r3 runs agree, r5 fixed four (c015, c086, y001,
 y003, wrong in every r3 run) and broke four (c043, c106, c145, h006, correct in every r3
@@ -255,8 +256,10 @@ c145, about the polygraph penalty under the 1988 law, now answers with today's $
 A single run cannot show a difference this small, so rounds from here on are compared over
 several runs.
 
-The P95 latency of 3.0 s, against 13.0 s in r3, comes from the account moving to Groq's
-Developer tier before this run, not from the change.
+The P95 latency was 3.0 s, against 13.0 s in r3. The account moved to Groq's Developer tier
+around the time of this run, which may explain the drop but was not measured on its own.
+r3's unchanged code, run three more times after the move, had a P95 of 2.1 to 2.3 s, so the
+13.0 s did not come from r3's code.
 
 ### r6: leave proposed rules out, without the passage chunks
 
