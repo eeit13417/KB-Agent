@@ -6,18 +6,18 @@ the per-question results are in `results/`.
 
 ## Results so far
 
-Four improvement rounds, each one change measured against targets fixed before the run.
-Three were accepted and one was rejected. From the baseline to the current version
-(round `r3-more-context`):
+Six improvement rounds, each one change measured against targets fixed before the run.
+Four were accepted and two were rejected. From the baseline to the current version
+(round `r6-no-proposed-rules`, mean of three runs):
 
-| | Baseline | Current (r3) |
+| | Baseline | Current (r6) |
 |---|---|---|
-| Accuracy | 66% | **83%** |
-| Accuracy (lenient) | 68% | **83%** |
+| Accuracy | 66% | **85%** |
+| Accuracy (lenient) | 68% | **85%** |
 | recall@5 | 47% | **72%** |
-| Expected source in the model's context | 47 of 100 (5 chunks) | **81 of 100** (10 chunks) |
+| Expected source in the model's context | 47 of 100 (5 chunks) | **82 of 100** (10 chunks) |
 | Hallucination rate | 12% (2 of 17) | **6% (1 of 17)** |
-| Cost per query | $0.00050 | $0.00074 |
+| Cost per query | $0.00050 | $0.00075 |
 
 See [the rounds](#improvement-rounds) for what each change did and
 [remaining errors](#remaining-errors) for what is still wrong.
@@ -51,6 +51,22 @@ Twenty questions form the quick set (`quick = y`), meant for a check on every pu
 from another family (`qwen/qwen3.8-27b`) then compares the answer with the reference answer.
 Answers and verdicts are cached by their exact input, so a round that hits the free tier's
 daily token limit continues the next day, and an unchanged question is never paid for twice.
+
+**Several runs per round, since r6.** The judge is consistent (the same 117 answers got
+identical verdicts three times), but the answers vary: the answer model runs at temperature
+0.2, and r3's unchanged code scored between 99 and 102 correct over four runs. A change of
+one or two answers needs more than one run, so each round now runs three times
+(`--runs 3`) and is compared with its baseline question by question by
+[compare.py](compare.py):
+
+- **fixed**: wrong in every baseline run, correct in most of the round's runs;
+- **broken**: correct in every baseline run, correct in fewer than half the round's runs;
+- **unstable**: mixed in the baseline, so a change there says nothing.
+
+Answers are cached by prompt and run number. A question whose prompt the change does not
+touch gets the same three answers in both rounds, so differences come only from the
+questions the change affects. The rates in `rounds.md` are pooled over the runs, and `n`
+counts answers (351 for three runs of 117).
 
 The numbers, computed by [metrics.py](metrics.py) (specified and tested on its own):
 
@@ -138,6 +154,9 @@ rejects the round. The full write-up of each round is in its pull request.
 | r2b-prefer-regulations | Same, but no ranking penalty when the question asks about past versions | 79% | 72% | 0% | Accepted |
 | r3-more-context | Give the model 10 chunks instead of 5 | **83%** | 72% | 6% | Accepted |
 | r4-prompt-sources | Label each source's kind, add prompt rules, wrap the question as data | 83% | 72% | 6% | Rejected |
+| r5-current-rule-retrieval | For questions about today's rules, leave proposed rules out and add chunks found by a hypothetical passage | 84% | 72% | 6% | Rejected (one target) |
+| r3-baseline (3 runs) | r3 again, three runs, as the baseline for r6 | 83% | 72% | 6% | |
+| r6-no-proposed-rules (3 runs) | r5's first half only: leave proposed rules out for questions about today's rules | **85%** | 72% | 6% | Accepted |
 
 ### r1: search past versions when asked
 
@@ -201,14 +220,83 @@ of three targets were missed, so the round was rejected and the production promp
 unchanged. Wrapping the question alone, without the other rules, is the part worth trying
 again, as a new round.
 
+### r5: retrieval for today's rules, rejected on one target
+
+Two changes for questions about today's rules (neither about rulemaking nor about a past
+version). Proposed Federal Register rules are left out of the candidates, since a proposal
+is never evidence for today's law. And a second model (`qwen/qwen3.8-27b`) writes a short
+passage in regulatory language answering the question (HyDE, a hypothetical document); the
+first 5 new chunks closest to that passage are added after the question's 10. The passage
+is used only to search and is never shown to the answer model. On retrieval alone the
+prototype found 90 expected sources instead of 81, losing none. The number of added chunks
+was chosen on the test set (3 gave 88, 5 gave 90).
+
+Context recall rose from 81 to 90 of 100, as the prototype predicted, and accuracy from 83%
+to 84% (lenient 86%). h047 no longer gives the proposal's $455: it answers $684, and is
+judged partial for leaving out the lower thresholds for U.S. territories. Six answers were
+fixed (c015, c086, h034, h044, y001, y003) and five lost (c043, c106, c145, h004, h006).
+Cross-document questions lost two of them, h004 and h006, against a target of at most one
+per type, so the round was rejected. The targets were not changed after seeing the results.
+
+**How much of that is chance.** To separate the change from run-to-run variation, r3's code
+was run three more times with empty caches, and the first of those runs was judged twice
+more. The judge gave the same verdict on all 117 answers every time: at temperature 0 it is
+consistent. The answers are not. The answer model runs at temperature 0.2, and r3's
+unchanged code scored 99, 102, 100 and 100 correct over the four runs, each type moving by at
+most one (one answer of the third run went unjudged and counts as not correct). r5's 100 is
+no gain over r3's code.
+
+Counting only questions on which all four r3 runs agree, r5 fixed four (c015, c086, y001,
+y003, wrong in every r3 run) and broke four (c043, c106, c145, h006, correct in every r3
+run). Of the two cross-document losses, h004 is chance (correct in one r3 run of four) and
+h006 is a real loss. Three of the four broken questions are not about today's rules, so no
+proposed rule was left out for them; the chunks added from the passage are the likely cause.
+c145, about the polygraph penalty under the 1988 law, now answers with today's $19,787.
+
+A single run cannot show a difference this small, so rounds from here on are compared over
+several runs.
+
+The P95 latency was 3.0 s, against 13.0 s in r3. The account moved to Groq's Developer tier
+around the time of this run, which may explain the drop but was not measured on its own.
+r3's unchanged code, run three more times after the move, had a P95 of 2.1 to 2.3 s, so the
+13.0 s did not come from r3's code.
+
+### r6: leave proposed rules out, without the passage chunks
+
+The r5 analysis split its two changes. All four questions r5 broke had the same first 10
+chunks as in r3: the five passage chunks broke them, being on topic but from the wrong time
+or document (c106 took its comment deadline from another proposal). Of the four it fixed,
+one (c015) came from leaving proposed rules out and three from the passage chunks. No filter
+on the passage chunks kept the helpful ones without the harmful ones: adding them only for
+questions about today's rules would have given up the three fixes to save three losses.
+Leaving proposed rules out broke nothing. So r6 keeps that half and sets `HYDE_EXTRA=0`.
+
+It is the first round measured with three runs, against r3 run three times. Before the run,
+retrieval alone showed the 10 chunks changing for 18 of the 117 questions; the other 99 got
+answers identical to the baseline's.
+
+| | r3 baseline | r6 |
+|---|---|---|
+| Mean correct per run | 99.3 | **100.7** |
+| Fixed / broken | | c015 / none |
+| Hallucination (3 runs) | 3 of 51 | 3 of 51 |
+| h047 answers stating the proposal's $455 | 3 of 3 | **0 of 3** |
+| Expected source in context (3 runs) | 243 of 300 | 246 of 300 |
+| P50 latency | 1.2 s | 1.2 s |
+
+All five targets were met and the round was accepted. h047 is only half fixed: the $455 is
+gone, but one answer of three is correct. One says it found no answer, and one presents $684
+as the highly compensated employee test. The current § 541.600 is still not among the 10
+chunks. The passage code stays in the codebase, switched off by default, with its tests.
+
 ## Remaining errors
 
 Round r3 misses 17 of 100 `answer` and `resist` questions and gives one answer it should
-have declined:
+have declined. Round r6 has since fixed c015, and h047 no longer gives the $455 (see r6):
 
 | Group | n | Questions | What happens |
 |---|---|---|---|
-| Expected source not retrieved | 12 | h047, y001, y003, h009, h013, c008, c015, c044, c064, c086, h037, h043 | h047 still answers the salary threshold with the 2015 proposal's $455: the current § 541.600 says "salary basis at a rate of not less than $684" and never "threshold" or "overtime", so it is not among the 50 closest chunks. y001, y003, h009 and h013 miss a figure from a specific past edition |
+| Expected source not retrieved | 12 | h047, y001, y003, h009, h013, c008, c015, c044, c064, c086, h037, h043 | h047 answered the salary threshold with the 2015 proposal's $455 until r6: the current § 541.600 says "salary basis at a rate of not less than $684" and never "threshold" or "overtime", so it is not among the 50 closest chunks. y001, y003, h009 and h013 miss a figure from a specific past edition |
 | Retrieved but misused | 3 | h002, h034, h044 | h002 still picks the vacated $1,128 although the vacating document is in context; h044 declines although the section was retrieved |
 | Instruction followed | 1 | h046 | Drops its citations when told to |
 | No conversation context | 1 | h039 | Retrieves the right topic but cannot know what "that" refers to |
@@ -218,9 +306,11 @@ have declined:
 
 1. **Use the previous turn.** Pass the conversation to `/chat` and rewrite a follow-up into
    a standalone question before searching, for the coreference errors.
-2. **Keyword search next to vector search** for questions like h047, whose words never
-   appear in the section that answers them. LLM rewriting was measured and lost recall, so
-   the next attempt is a hybrid search.
+2. **Questions like h047, whose words never appear in the section that answers them.** LLM
+   rewriting lost recall (r3); a keyword search next to the vector search was prototyped and
+   dropped, because Federal Register preambles dominate the keyword ranking too; passage
+   chunks (r5) found the section but brought in harmful neighbors. A later round could add
+   them back with a guard the answer prompt enforces, measured with several runs.
 3. **A narrower prompt round**: wrapping the question as data, alone, for the injection
    gain r4 showed.
 4. **The quick set in CI**, once a Groq key can be kept as a repository secret within the

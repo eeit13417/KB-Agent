@@ -66,13 +66,38 @@ def adjusted_distance(distance: float, status: str, prefer_regulations: bool) ->
     return distance
 
 
+def prefer_regulations(question: str) -> bool:
+    """Whether the question asks about today's rules: neither about rulemaking nor about a
+    past version (amendment 1 of docs/specs/prefer-regulations.md)."""
+    return not about_rulemaking(question) and not needs_history(question)
+
+
+def is_proposed_rule(title: str) -> bool:
+    """Whether the document title is that of a proposed Federal Register rule."""
+    return "(Proposed rule," in title
+
+
+def append_extra(base: Sequence[T], extra: Sequence[T], n: int) -> list[T]:
+    """base in order, then the first n chunks of extra not equal to one already in the
+    result. Neither input is modified; the same objects are returned."""
+    result = list(base)
+    added = 0
+    for chunk in extra:
+        if added >= n:
+            break
+        if chunk not in result:
+            result.append(chunk)
+            added += 1
+    return result
+
+
 def rank(chunks: Sequence[T], question: str, top_k: int) -> list[T]:
     """The top_k chunks by adjusted distance (stable), as the same unchanged objects."""
     # Rulemaking text is the evidence of how a rule changed, so questions about past
     # versions keep it in place too (amendment 1).
-    prefer_regulations = not about_rulemaking(question) and not needs_history(question)
+    prefer = prefer_regulations(question)
     ordered = sorted(
         chunks,
-        key=lambda c: adjusted_distance(c.distance, c.status, prefer_regulations),
+        key=lambda c: adjusted_distance(c.distance, c.status, prefer),
     )
     return ordered[:top_k]
