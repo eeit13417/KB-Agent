@@ -9,9 +9,14 @@ every answer and every verdict is cached under eval/.cache/. When the daily limi
 the run stops; run the same command the next day and it continues where it stopped. The
 summary is written only once every selected question has a verdict.
 
+With --runs N every question is answered N times, each run with fresh answers (run 1
+reuses the answers cached before runs existed); verdicts are cached by answer text, so they
+are shared across runs.
+
 Run:
     uv run python -m eval.run_eval --label baseline            # all 117 questions
     uv run python -m eval.run_eval --label baseline --quick    # the 20-question quick set
+    uv run python -m eval.run_eval --label r6 --runs 3         # three runs, compared with eval.compare
 """
 
 import argparse
@@ -23,7 +28,7 @@ import sys
 import time
 from datetime import date
 
-from groq import RateLimitError
+from groq import BadRequestError, RateLimitError
 
 from app.config import settings
 from app.db import SessionLocal
@@ -42,7 +47,8 @@ JUDGE_MAX_TOKENS = 300
 # Groq Developer tier prices for openai/gpt-oss-120b, USD per million tokens (checked
 # 2026-11-16). The free tier costs nothing; this is what the same traffic would cost paid.
 INPUT_PER_MILLION, OUTPUT_PER_MILLION = 0.15, 0.60
-PAUSE = 15  # seconds between LLM calls, to stay inside 8K tokens per minute per model
+PAUSE: float = 1  # seconds after each real LLM call; set from --pause
+JUDGE_ATTEMPTS = 3  # a judge reply cut off before valid JSON comes back as a 400; try again
 
 JUDGE_PROMPT = """You grade answers from a question-answering assistant about U.S. federal labor
 regulations. You get the question, a reference answer checked by a person, the behavior
@@ -81,8 +87,14 @@ class StopRun(Exception):
     """The run cannot go on today (daily token limit, or the API keeps refusing)."""
 
 
-def cached_call(kind: str, payload: dict, call) -> dict:
-    key = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:24]
+def cache_key(payload: dict, run: int = 1) -> str:
+    """Run 1 keeps the key used before runs existed, so earlier rounds' answers serve as run 1."""
+    keyed = payload if run == 1 else {"payload": payload, "run": run}
+    return hashlib.sha256(json.dumps(keyed, sort_keys=True).encode()).hexdigest()[:24]
+
+
+def cached_call(kind: str, payload: dict, call, run: int = 1) -> dict:
+    key = cache_key(payload, run)
     path = CACHE / kind / f"{key}.json"
     if path.exists():
         return json.loads(path.read_text(encoding="utf-8"))
@@ -106,7 +118,7 @@ def cached_call(kind: str, payload: dict, call) -> dict:
     return result
 
 
-def answer(question: str, chunks) -> dict:
+def answer(question: str, chunks, run: int = 1) -> dict:
     if not chunks:  # same short-cut as stream_answer
         return {"text": NO_ANSWER, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0}
     messages = build_messages(question, chunks)
@@ -122,7 +134,7 @@ def answer(question: str, chunks) -> dict:
             "seconds": time.perf_counter() - started,
         }
 
-    return cached_call("answers", payload, call)
+    return cached_call("answers", payload, call, run=run)
 
 
 def judge(row: dict, answer_text: str) -> dict:
@@ -156,52 +168,88 @@ def judge(row: dict, answer_text: str) -> dict:
             "reason": str(reply.get("reason", "")) if isinstance(reply, dict) else "",
         }
 
-    return cached_call("judge", payload, call)
+    # Verdicts are never keyed by run: the same answer text gets the same verdict.
+    for attempt in range(1, JUDGE_ATTEMPTS + 1):
+        try:
+            return cached_call("judge", payload, call)
+        except BadRequestError as exc:
+            last = exc
+            print(f"    judge: bad request (attempt {attempt}/{JUDGE_ATTEMPTS}): {str(exc)[:200]}")
+    # Nothing is cached, so a later run asks the judge again.
+    return {"verdict": None, "reason": f"judge failed after {JUDGE_ATTEMPTS} attempts: {str(last)[:200]}"}
 
 
-def main() -> None:
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
+def _non_negative_float(text: str) -> float:
+    value = float(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"must not be negative, got {value}")
+    return value
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--label", required=True, help="name of this round, e.g. baseline")
     parser.add_argument("--quick", action="store_true", help="only the 20-question quick set")
-    args = parser.parse_args()
+    parser.add_argument("--runs", type=_positive_int, default=1, help="answer every question N times (default 1)")
+    parser.add_argument("--pause", type=_non_negative_float, default=1,
+                        help="seconds to wait after each real LLM call (default 1)")
+    return parser.parse_args(argv)
+
+
+def main() -> None:
+    global PAUSE
+    args = parse_args()
+    PAUSE = args.pause
 
     with (EVAL / "testset.csv").open(encoding="utf-8-sig", newline="") as f:
         rows = [r for r in csv.DictReader(f) if not args.quick or r["quick"] == "y"]
-    print(f"{len(rows)} questions; answering with {settings.groq_model}, judging with {JUDGE_MODEL}")
+    print(f"{len(rows)} questions x {args.runs} run(s); answering with {settings.groq_model}, judging with {JUDGE_MODEL}")
 
     embed_query("warm up")  # load the embedding model before timing anything
     results, stopped = [], None
     with SessionLocal() as session:
-        for i, row in enumerate(rows, 1):
-            started = time.perf_counter()
-            chunks = search(session, row["question"])
-            retrieval_s = time.perf_counter() - started
-            expected = parse_sources(row["expected_sources"])
-            retrieved = [(c.title, c.article_no) for c in chunks]
-            try:
-                reply = answer(row["question"], chunks)
-                verdict = judge(row, reply["text"])
-            except StopRun as exc:
-                stopped = str(exc)
+        for run in range(1, args.runs + 1):
+            if stopped:
                 break
-            cost = query_cost(reply["prompt_tokens"], reply["completion_tokens"], INPUT_PER_MILLION, OUTPUT_PER_MILLION)
-            results.append({
-                "id": row["id"], "type": row["type"], "expected_behavior": row["expected_behavior"],
-                "recall_hit": source_hit(expected, retrieved) if expected else None,
-                # Hit anywhere in what the model was given (top_k chunks), next to recall@5.
-                "context_hit": source_hit(expected, retrieved, k=len(retrieved)) if expected else None,
-                "document_hit": document_hit(expected, retrieved) if expected else None,
-                "verdict": verdict["verdict"], "reason": verdict["reason"],
-                "latency_s": retrieval_s + reply["seconds"],
-                "prompt_tokens": reply["prompt_tokens"], "completion_tokens": reply["completion_tokens"],
-                "cost_usd": cost,
-                "retrieved": "; ".join(f"{t} | {a}" for t, a in retrieved),
-                "answer": reply["text"],
-            })
-            print(f"  [{i:>3}/{len(rows)}] {row['id']} {row['type']:<12} recall={results[-1]['recall_hit']!s:<5} {verdict['verdict']}")
+            if args.runs > 1:
+                print(f"run {run}/{args.runs}")
+            for i, row in enumerate(rows, 1):
+                started = time.perf_counter()
+                chunks = search(session, row["question"])
+                retrieval_s = time.perf_counter() - started
+                expected = parse_sources(row["expected_sources"])
+                retrieved = [(c.title, c.article_no) for c in chunks]
+                try:
+                    reply = answer(row["question"], chunks, run=run)
+                    verdict = judge(row, reply["text"])
+                except StopRun as exc:
+                    stopped = str(exc)
+                    break
+                cost = query_cost(reply["prompt_tokens"], reply["completion_tokens"], INPUT_PER_MILLION, OUTPUT_PER_MILLION)
+                results.append({
+                    "id": row["id"], "run": run, "type": row["type"], "expected_behavior": row["expected_behavior"],
+                    "recall_hit": source_hit(expected, retrieved) if expected else None,
+                    # Hit anywhere in what the model was given (top_k chunks), next to recall@5.
+                    "context_hit": source_hit(expected, retrieved, k=len(retrieved)) if expected else None,
+                    "document_hit": document_hit(expected, retrieved) if expected else None,
+                    "verdict": verdict["verdict"], "reason": verdict["reason"],
+                    "latency_s": retrieval_s + reply["seconds"],
+                    "prompt_tokens": reply["prompt_tokens"], "completion_tokens": reply["completion_tokens"],
+                    "cost_usd": cost,
+                    "retrieved": "; ".join(f"{t} | {a}" for t, a in retrieved),
+                    "answer": reply["text"],
+                })
+                print(f"  [{i:>3}/{len(rows)}] {row['id']} {row['type']:<12} recall={results[-1]['recall_hit']!s:<5} {verdict['verdict']}")
 
     if stopped:
-        print(f"\nStopped at {len(results)} of {len(rows)}.\n{stopped}\n"
+        print(f"\nStopped at {len(results)} of {len(rows) * args.runs}.\n{stopped}\n"
               "Answers and verdicts so far are cached; run the same command again to continue "
               "(tomorrow, if the daily limit was reached).")
         sys.exit(1)
@@ -210,7 +258,7 @@ def main() -> None:
 
 def report(args, results: list[dict]) -> None:
     summary = summarize(results)
-    label = f"{args.label}{' (quick)' if args.quick else ''}"
+    label = f"{args.label}{' (quick)' if args.quick else ''}{f' ({args.runs} runs)' if args.runs > 1 else ''}"
     RESULTS.mkdir(exist_ok=True)
     out = RESULTS / f"{date.today():%Y-%m-%d}-{args.label}{'-quick' if args.quick else ''}.csv"
     with out.open("w", encoding="utf-8-sig", newline="") as f:
@@ -236,7 +284,7 @@ def report(args, results: list[dict]) -> None:
     with ROUNDS.open("a", encoding="utf-8") as f:
         f.write(line)
 
-    print(f"\n{label}: {summary['n']} questions -> {out}")
+    print(f"\n{label}: {summary['n']} answers -> {out}")
     print(line.strip())
     with_context = [r["context_hit"] for r in results if r["context_hit"] is not None]
     print(f"context recall (expected source anywhere in the {settings.top_k} chunks given): "
