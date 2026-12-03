@@ -6,13 +6,13 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 
 import groq
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from app.models import User
 from app.api.deps import get_db, get_current_user
 from app.config import settings
-from app.limits import LimitExceeded, admit, settle  # noqa: F401  (stub: used once implemented)
+from app.limits import LimitExceeded, admit, settle
 from app.rag.generator import NO_ANSWER, AnswerStats, stream_answer
 from app.rag.ranking import about_rulemaking
 from app.rag.retriever import search
@@ -59,6 +59,19 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
     arrived_at = datetime.now(timezone.utc)
     request_id = uuid.uuid4().hex
     question = request.question
+    # Read before admit: its rollback expires the user object.
+    user_id = user.id
+
+    try:
+        record_id = admit(session, user_id)
+    except LimitExceeded as exc:
+        rejection = exc.rejection
+        logger.warning("Request of user %s rejected with status %s", user_id, rejection.status_code)
+        raise HTTPException(
+            rejection.status_code,
+            rejection.message,
+            {"Retry-After": str(rejection.retry_after)},
+        ) from exc
 
     # Retrieve before streaming starts, so the database session is done being used
     # by the time the response body begins.
@@ -75,7 +88,6 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
         )
         for c in chunks
     ]
-    user_id = user.id
 
     def build_trace(answer: str, first_token_ms: int | None, stats: AnswerStats, error: str | None) -> ChatTrace:
         return ChatTrace(
@@ -131,6 +143,10 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
         finally:
             # One trace per request, however the stream ended; write_trace never raises.
             write_trace(build_trace("".join(parts), first_token_ms, stats, error))
+            # Without token counts the reserved cost stands, so stopping early is never free.
+            cost = cost_usd(stats.prompt_tokens, stats.completion_tokens)
+            if cost is not None:
+                settle(record_id, cost)
 
     return StreamingResponse(
         events(),

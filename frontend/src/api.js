@@ -28,6 +28,11 @@ export async function streamChat(token, question, { onCitations, onToken }) {
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
     body: JSON.stringify({ question }),
   });
+  if (res.status === 429 || res.status === 503) {
+    // Our limits explain themselves in detail; Cloud Run's own 503 is not JSON.
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.detail ?? "Server error.");
+  }
   if (!res.ok) throw new Error(res.status === 401 ? "Your session has expired. Please log in again." : "Server error.");
 
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
