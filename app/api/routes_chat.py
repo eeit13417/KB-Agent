@@ -7,10 +7,10 @@ from datetime import datetime, timezone
 
 import groq
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from app.models import User
 from app.api.deps import get_db, get_current_user
+from app.api.streaming import ClosingStreamingResponse
 from app.config import settings
 from app.limits import LimitExceeded, admit, settle
 from app.rag.generator import NO_ANSWER, AnswerStats, stream_answer
@@ -54,7 +54,7 @@ def _utc_timestamp(at: datetime) -> str:
 
 
 @router.post("/chat")
-def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = Depends(get_current_user)) -> StreamingResponse:
+def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = Depends(get_current_user)) -> ClosingStreamingResponse:
     arrived = time.perf_counter()
     arrived_at = datetime.now(timezone.utc)
     request_id = uuid.uuid4().hex
@@ -148,7 +148,7 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             if cost is not None:
                 settle(record_id, cost)
 
-    return StreamingResponse(
+    return ClosingStreamingResponse(
         events(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Request-ID": request_id},
