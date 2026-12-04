@@ -1,8 +1,9 @@
-"""Load every source, chunk and embed it, and store it in Postgres.
+"""Load every source (or those named with --source), chunk and embed it, and store it in Postgres.
 
 Safe to re-run: each document is deleted and re-inserted in one transaction.
 """
 
+import argparse
 import dataclasses
 import json
 import logging
@@ -20,11 +21,22 @@ from app.ingest.fedreg import parse_document
 from app.ingest.embedder import embed_documents
 from app.ingest.govinfo import parse_cfr_part, parse_statute
 from app.ingest.pdf_loader import PDF_DIR, chunk_pdf, load_manifest
+from app.ingest.uscode import parse_chapter
 from app.models import CURRENT, ENACTED, RULEMAKING, SUPERSEDED, Chunk, Document
 
 ECFR_DIR = pathlib.Path("data/raw/ecfr")
 FR_DIR = pathlib.Path("data/raw/fr")
 GOVINFO_DIR = pathlib.Path("data/raw/govinfo")
+USCODE_PATH = pathlib.Path("data/raw/uscode/usc29.xml")
+# Title 29 chapters behind the regulations already indexed, with the categories the CFR
+# parts of the same laws have.
+USCODE_CHAPTERS = {
+    "8": "Wage and hour (FLSA)",
+    "15": "Safety and health (OSHA)",
+    "22": "Polygraph protection (EPPA)",
+    "28": "Family and medical leave (FMLA)",
+}
+USCODE_URL = "https://uscode.house.gov/view.xhtml?path=/prelim@title29/chapter{chapter}&edition=prelim"
 logger = logging.getLogger(__name__)
 
 
@@ -108,6 +120,33 @@ def load_pdfs() -> list[SourceDocument]:
     return documents
 
 
+def load_uscode() -> list[SourceDocument]:
+    if not USCODE_PATH.exists():
+        raise SystemExit(f"{USCODE_PATH} not found; run scripts/fetch_uscode.py first")
+    xml = USCODE_PATH.read_bytes()
+
+    documents = []
+    for chapter, category in USCODE_CHAPTERS.items():
+        entry = {
+            "chapter": chapter,
+            "category": category,
+            "source_url": USCODE_URL.format(chapter=chapter),
+        }
+        documents.append(dataclasses.replace(parse_chapter(xml, entry), status=CURRENT))
+    logger.info("U.S. Code: %d documents", len(documents))
+    return documents
+
+
+# In the order a full run loads them.
+LOADERS = {
+    "ecfr": load_ecfr,
+    "fedreg": load_fedreg,
+    "govinfo": load_govinfo,
+    "pdfs": load_pdfs,
+    "uscode": load_uscode,
+}
+
+
 def embedding_text(title: str, chunk: ChunkData) -> str:
     # Prefix where the chunk sits: section text rarely repeats its part's name, so a
     # query like "overtime for retail stores" would get no help from Part 779's title.
@@ -141,10 +180,21 @@ def store(session: Session, doc: SourceDocument, vectors: list[list[float]]) -> 
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--source",
+        action="append",
+        choices=list(LOADERS),
+        help="load only this source (repeatable); without it, every source is loaded",
+    )
+    args = parser.parse_args()
+
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     started = time.perf_counter()
 
-    documents = load_ecfr() + load_fedreg() + load_govinfo() + load_pdfs()
+    # Keep the full-run order whatever order the options were given in.
+    sources = [name for name in LOADERS if args.source is None or name in args.source]
+    documents = [doc for name in sources for doc in LOADERS[name]()]
 
     # One encode call for all chunks: the model sorts by length internally, so batching
     # across documents wastes much less padding than one call per document.
