@@ -1,4 +1,4 @@
-"""Build eval/testset.csv from the three reviewed candidate files.
+"""Build eval/testset.csv from the four reviewed candidate files.
 
 - eval/candidates.csv: drafted by eval/generate_candidates.py, reviewed by hand. A row is
   kept when `keep` is y or edit; for edit rows, revised_question and revised_answer
@@ -6,6 +6,8 @@
 - eval/hard_candidates.csv: hard questions written by hand (cross-document, no answer,
   colloquial, coreference, injection), reviewed by hand.
 - eval/history_extra.csv: history questions whose answer differs from today's rule.
+- eval/uscode_extra.csv: questions on the statutes themselves, added with the U.S. Code
+  chapters (docs/specs/uscode.md) after the live site missed the federal minimum wage.
 
 Run: uv run python -m eval.build_testset
 """
@@ -87,7 +89,12 @@ def from_written(name: str) -> list[dict]:
 
 
 def main() -> None:
-    rows = from_candidates() + from_written("hard_candidates.csv") + from_written("history_extra.csv")
+    rows = (
+        from_candidates()
+        + from_written("hard_candidates.csv")
+        + from_written("history_extra.csv")
+        + from_written("uscode_extra.csv")
+    )
     ids = [r["id"] for r in rows]
     duplicates = [i for i, n in Counter(ids).items() if n > 1]
     missing = QUICK - set(ids)

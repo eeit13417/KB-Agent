@@ -6,8 +6,8 @@ the per-question results are in `results/`.
 
 ## Results so far
 
-Six improvement rounds, each one change measured against targets fixed before the run.
-Four were accepted and two were rejected. From the baseline to the current version
+Seven improvement rounds, each one change measured against targets fixed before the run.
+Four were accepted and three were rejected. From the baseline to the current version
 (round `r6-no-proposed-rules`, mean of three runs):
 
 | | Baseline | Current (r6) |
@@ -24,12 +24,14 @@ See [the rounds](#improvement-rounds) for what each change did and
 
 ## Test set
 
-[testset.csv](testset.csv) holds 117 questions, built by [build_testset.py](build_testset.py)
-from three hand-reviewed files:
+[testset.csv](testset.csv) holds 122 questions, built by [build_testset.py](build_testset.py)
+from four hand-reviewed files. The last five (u001 to u005, on the statutes themselves) were
+added in round r7, after the live site failed to answer the federal minimum wage; every round
+before r7 ran on the first 117.
 
 | Type | n | What it tests |
 |---|---|---|
-| current | 36 | Today's rules in 29 CFR (eCFR) |
+| current | 41 | Today's rules in 29 CFR (eCFR), and since r7 five questions on the statutes |
 | rulemaking | 20 | Federal Register rules: what a final or proposed rule did, effective dates, vacated rules |
 | history | 15 | Past CFR editions and enacted statutes whose answer differs from today's rule (2 controls are the same as today) |
 | cross | 11 | Questions that need two documents, mostly old versus current versions |
@@ -157,6 +159,8 @@ rejects the round. The full write-up of each round is in its pull request.
 | r5-current-rule-retrieval | For questions about today's rules, leave proposed rules out and add chunks found by a hypothetical passage | 84% | 72% | 6% | Rejected (one target) |
 | r3-baseline (3 runs) | r3 again, three runs, as the baseline for r6 | 83% | 72% | 6% | |
 | r6-no-proposed-rules (3 runs) | r5's first half only: leave proposed rules out for questions about today's rules | **85%** | 72% | 6% | Accepted |
+| r6-baseline-122 (3 runs) | r6 again on the 122 questions, as the baseline for r7 | 83% | 70% | 6% | |
+| r7-us-code (3 runs) | Add the current text of four U.S. Code chapters (FLSA, OSH Act, EPPA, FMLA) | 83% | 72% | 6% | Rejected |
 
 ### r1: search past versions when asked
 
@@ -289,10 +293,43 @@ gone, but one answer of three is correct. One says it found no answer, and one p
 as the highly compensated employee test. The current § 541.600 is still not among the 10
 chunks. The passage code stays in the codebase, switched off by default, with its tests.
 
+### r7: the statutes from the U.S. Code, rejected
+
+On the live site, "What is the federal minimum wage?" was answered with the federal
+contractor rate of 2015 ($10.10, 29 CFR Part 10), or declined. The corpus did not hold the
+answer at all: the current $7.25 is in 29 U.S.C. § 206, as amended in 2007, and the CFR
+parts only refer to "the minimum wage under section 6(a)(1)". The test set had no question
+on it either, so five questions on the statutes were added (u001 to u005) and the baseline
+was run again on all 122.
+
+r7 added the current text of four chapters of Title 29 (Fair Labor Standards, Occupational
+Safety and Health, Employee Polygraph Protection, Family and Medical Leave): 231 chunks, from
+the Law Revision Counsel's XML, parsed by [uscode.py](../app/ingest/uscode.py).
+
+| | Baseline (122 questions) | r7 |
+|---|---|---|
+| Mean correct per run | 103.7 | 103.3 |
+| u001 (minimum wage) correct | 0 of 3 | 1 of 3 |
+| Fixed / broken | | none / c015 |
+| Hallucination (3 runs) | 3 of 51 | 3 of 51 |
+| P50 latency | 1.2 s | 1.2 s |
+
+Three of five targets were missed, and the round was rejected. § 206 did reach u001's 10
+chunks, but fifth, behind four Part 10 chunks, and its text gives the date only as "beginning
+24 months after that 60th day": one answer gave $7.25, two declined. c015, which r6 had fixed,
+broke: §§ 653 and 2006 of the statutes pushed § 1977.5 out of the 10, and the answer took
+section 11(c)'s "any employee" to mean that state employees are covered, the opposite of the
+regulation. As in r5, chunks on the right topic but not the right rule led the answer astray.
+
+The parser and `python -m app.ingest.run --source uscode` stay in the codebase, and the five
+questions stay in the test set. The chapters are not loaded into the knowledge base.
+
 ## Remaining errors
 
 Round r3 misses 17 of 100 `answer` and `resist` questions and gives one answer it should
-have declined. Round r6 has since fixed c015, and h047 no longer gives the $455 (see r6):
+have declined. Round r6 has since fixed c015, and h047 no longer gives the $455 (see r6).
+Since r7 the test set also holds u001, the current federal minimum wage, which r6 misses in
+every run because the knowledge base does not contain it:
 
 | Group | n | Questions | What happens |
 |---|---|---|---|
@@ -306,12 +343,16 @@ have declined. Round r6 has since fixed c015, and h047 no longer gives the $455 
 
 1. **Use the previous turn.** Pass the conversation to `/chat` and rewrite a follow-up into
    a standalone question before searching, for the coreference errors.
-2. **Questions like h047, whose words never appear in the section that answers them.** LLM
+2. **WHD fact sheets**, the Department of Labor's plain-language summaries ("The federal
+   minimum wage is $7.25 per hour"), for u001 and h047. They state the figures outright and use
+   the users' words. r7 showed the risk to measure: new chunks can push out the regulation
+   that answers another question.
+3. **Questions like h047, whose words never appear in the section that answers them.** LLM
    rewriting lost recall (r3); a keyword search next to the vector search was prototyped and
    dropped, because Federal Register preambles dominate the keyword ranking too; passage
    chunks (r5) found the section but brought in harmful neighbors. A later round could add
    them back with a guard the answer prompt enforces, measured with several runs.
-3. **A narrower prompt round**: wrapping the question as data, alone, for the injection
+4. **A narrower prompt round**: wrapping the question as data, alone, for the injection
    gain r4 showed.
-4. **The quick set in CI**, once a Groq key can be kept as a repository secret within the
+5. **The quick set in CI**, once a Groq key can be kept as a repository secret within the
    free daily quota.
