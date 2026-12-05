@@ -13,6 +13,7 @@ from app.api.deps import get_db, get_current_user
 from app.api.streaming import ClosingStreamingResponse
 from app.config import settings
 from app.limits import LimitExceeded, admit, settle
+from app.rag.condense import standalone_question  # noqa: F401  (used from docs/specs/multi-turn.md)
 from app.rag.generator import NO_ANSWER, AnswerStats, stream_answer
 from app.rag.ranking import about_rulemaking
 from app.rag.retriever import search

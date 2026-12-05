@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     hyde_model: str = "qwen/qwen3.8-27b"
     hyde_extra: int = 0  # 0 turns the passage search off; round r6 measured it off
 
+    # Follow-up questions rewritten to stand alone before searching (docs/specs/multi-turn.md)
+    rewrite_model: str = "qwen/qwen3.8-27b"
+    history_turns: int = 3  # previous questions given to the rewrite
+
     # Limits on /chat (docs/specs/rate-limit.md); 0 rejects every request
     rate_limit_per_minute: int = 5  # per user
     rate_limit_per_day: int = 50  # per user, UTC day
