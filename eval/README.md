@@ -6,18 +6,20 @@ the per-question results are in `results/`.
 
 ## Results so far
 
-Seven improvement rounds, each one change measured against targets fixed before the run.
-Four were accepted and three were rejected. From the baseline to the current version
-(round `r6-no-proposed-rules`, mean of three runs):
+Eight improvement rounds, each one change measured against targets fixed before the run.
+Five were accepted and three were rejected. From the baseline to the current version
+(round `r8-whd-fact-sheets`, mean of three runs), on the 117 questions the baseline had:
 
-| | Baseline | Current (r6) |
+| | Baseline | Current (r8) |
 |---|---|---|
 | Accuracy | 66% | **85%** |
-| Accuracy (lenient) | 68% | **85%** |
-| recall@5 | 47% | **72%** |
-| Expected source in the model's context | 47 of 100 (5 chunks) | **82 of 100** (10 chunks) |
+| Accuracy (lenient) | 68% | **86%** |
+| recall@5 | 47% | **73%** |
+| Expected source in the model's context | 47 of 100 (5 chunks) | **83 of 100** (10 chunks) |
 | Hallucination rate | 12% (2 of 17) | **6% (1 of 17)** |
 | Cost per query | $0.00050 | $0.00075 |
+
+On all 122 questions r8 scores 84% (lenient 86%); the five added in r7 are harder for it.
 
 See [the rounds](#improvement-rounds) for what each change did and
 [remaining errors](#remaining-errors) for what is still wrong.
@@ -161,6 +163,7 @@ rejects the round. The full write-up of each round is in its pull request.
 | r6-no-proposed-rules (3 runs) | r5's first half only: leave proposed rules out for questions about today's rules | **85%** | 72% | 6% | Accepted |
 | r6-baseline-122 (3 runs) | r6 again on the 122 questions, as the baseline for r7 | 83% | 70% | 6% | |
 | r7-us-code (3 runs) | Add the current text of four U.S. Code chapters (FLSA, OSH Act, EPPA, FMLA) | 83% | 72% | 6% | Rejected |
+| r8-whd-fact-sheets (3 runs) | Add three WHD fact sheets (#14 coverage, #17A white-collar exemptions, #23 overtime) | **84%** | 71% | 6% | Accepted |
 
 ### r1: search past versions when asked
 
@@ -324,12 +327,47 @@ regulation. As in r5, chunks on the right topic but not the right rule led the a
 The parser and `python -m app.ingest.run --source uscode` stay in the codebase, and the five
 questions stay in the test set. The chapters are not loaded into the knowledge base.
 
+### r8: three WHD fact sheets
+
+The Wage and Hour Division's fact sheets say in plain words what the statute and the
+regulation say indirectly: #14 that "the minimum wage for covered nonexempt workers is not
+less than $7.25 per hour effective July 24, 2009", #17A that exempt employees must "be paid
+on a salary basis at not less than $684 per week". r7 showed that many new chunks crowd out
+the regulation another question needs, so only three fact sheets were added, 14 chunks in
+all, through the existing PDF pipeline and [data/pdf/manifest.json](../data/pdf/manifest.json).
+No code changed. dol.gov refuses automated downloads, so the pages were saved from a browser
+as PDF; their print header and footer stay in the text.
+
+Retrieval alone, before the run, changed the 10 chunks of 8 of the 122 questions and of no
+`no_answer` question. A fact sheet chunk reached u001 (sixth) and h047 (second). For both, the
+fact sheet page was added as a second expected source, after the documents were; the
+baseline's knowledge base has no fact sheet, so its hits cannot change.
+
+| | Baseline (r6, 122 questions) | r8 |
+|---|---|---|
+| Mean correct per run | 103.7 | **104.7** |
+| u001 (minimum wage) correct | 0 of 3 | **2 of 3** |
+| h047 (salary threshold) correct | 1 of 3 | **2 of 3**, one partial |
+| Fixed / broken | | u001 / none |
+| Hallucination (3 runs) | 3 of 51 | 3 of 51 |
+| Expected source in context (3 runs) | 255 of 315 | 261 of 315 |
+| P50 latency | 1.2 s | 1.2 s |
+
+All six targets were met and the round was accepted. Both u001 answers that were correct
+cite #14 for $7.25 and July 24, 2009; the third still declined, as two of r7's did. h047 gives
+$684 a week in all three answers, citing #17A, and no longer presents it as the highly
+compensated employee test; the partial one leaves out the lower thresholds for U.S.
+territories. The three questions most at risk (c028, c053, c062, correct in every baseline run
+and given fact sheet chunks) stayed correct in every run, and h043 moved from incorrect to
+partial in all three. `compare` lists h047 as unstable rather than fixed, because the baseline
+had it correct once.
+
 ## Remaining errors
 
 Round r3 misses 17 of 100 `answer` and `resist` questions and gives one answer it should
 have declined. Round r6 has since fixed c015, and h047 no longer gives the $455 (see r6).
-Since r7 the test set also holds u001, the current federal minimum wage, which r6 misses in
-every run because the knowledge base does not contain it:
+Since r8 the knowledge base also answers u001, the current federal minimum wage, and h047
+with $684, each in two runs of three (see r8). The table is r3's analysis:
 
 | Group | n | Questions | What happens |
 |---|---|---|---|
@@ -343,13 +381,13 @@ every run because the knowledge base does not contain it:
 
 1. **Use the previous turn.** Pass the conversation to `/chat` and rewrite a follow-up into
    a standalone question before searching, for the coreference errors.
-2. **WHD fact sheets**, the Department of Labor's plain-language summaries ("The federal
-   minimum wage is $7.25 per hour"), for u001 and h047. They state the figures outright and use
-   the users' words. r7 showed the risk to measure: new chunks can push out the regulation
-   that answers another question.
-3. **Questions like h047, whose words never appear in the section that answers them.** LLM
-   rewriting lost recall (r3); a keyword search next to the vector search was prototyped and
-   dropped, because Federal Register preambles dominate the keyword ranking too; passage
+2. **More WHD fact sheets**, one small set per round (#15 tipped employees, #22 hours worked,
+   #28 FMLA), each with questions written for it and the same check for crowding out that r8
+   used.
+3. **Questions whose words never appear in the section that answers them**, as h047's do in
+   § 541.600. A fact sheet answered h047 in r8, but § 541.600 itself is still not retrieved.
+   LLM rewriting lost recall (r3); a keyword search next to the vector search was prototyped
+   and dropped, because Federal Register preambles dominate the keyword ranking too; passage
    chunks (r5) found the section but brought in harmful neighbors. A later round could add
    them back with a guard the answer prompt enforces, measured with several runs.
 4. **A narrower prompt round**: wrapping the question as data, alone, for the injection
