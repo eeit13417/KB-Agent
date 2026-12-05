@@ -40,6 +40,11 @@ class ChatTrace:
     declined: bool
     answer_chars: int
     error: str | None
+    # Follow-up questions (docs/specs/multi-turn.md)
+    previous_questions: int = 0
+    rewritten: bool = False
+    rewrite_ms: int | None = None
+    standalone_question: str | None = None
 
 
 def prompt_version() -> str:

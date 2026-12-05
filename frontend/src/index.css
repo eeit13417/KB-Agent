@@ -123,6 +123,16 @@ input:focus {
   padding: 6px 10px;
 }
 
+.topbar-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.bubble.assistant .searched-for {
+  margin: 0 0 8px;
+  font-style: italic;
+}
+
 .link:hover {
   background: #f3f4f6;
 }

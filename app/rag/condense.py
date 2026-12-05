@@ -5,7 +5,7 @@ Spec: docs/specs/multi-turn.md
 
 import logging
 
-from app.config import settings  # noqa: F401
+from app.config import settings
 from app.rag.generator import get_client  # noqa: F401  (imported by name so tests can patch it)
 
 logger = logging.getLogger(__name__)
@@ -21,8 +21,44 @@ MAX_QUESTION_CHARS: int = 500
 
 
 def rewrite_question(question: str, previous: list[str]) -> str:
-    raise NotImplementedError
+    """The question rewritten to stand alone, given the previous questions (oldest first).
+
+    Only the last settings.history_turns previous questions are sent. Errors from the client
+    are raised unchanged.
+    """
+    recent = previous[-settings.history_turns:] if settings.history_turns > 0 else []
+    conversation = "\n".join(f"User: {item}" for item in recent)
+    response = get_client().chat.completions.create(
+        model=settings.rewrite_model,
+        messages=[
+            {
+                "role": "user",
+                "content": REWRITE_PROMPT.format(conversation=conversation, question=question),
+            }
+        ],
+        temperature=0,
+        max_completion_tokens=200,
+        reasoning_effort="none",
+    )
+    content = response.choices[0].message.content
+    return "" if content is None else content.strip()
 
 
 def standalone_question(question: str, previous: list[str]) -> str:
-    raise NotImplementedError
+    """The question to search and answer with. Never raises.
+
+    Without previous questions, the question itself, with no model call. Otherwise the
+    rewrite, unless it fails, is empty or is longer than MAX_QUESTION_CHARS: then the user's
+    own words, so a failed rewrite never fails a question.
+    """
+    if not previous:
+        return question
+    try:
+        rewrite = rewrite_question(question, previous)
+    except Exception:
+        logger.warning("question rewrite failed; using the question as asked", exc_info=True)
+        return question
+    rewrite = rewrite.strip()
+    if not rewrite or len(rewrite) > MAX_QUESTION_CHARS:
+        return question
+    return rewrite

@@ -22,11 +22,13 @@ export async function register(email, password) {
   return (await res.json()).access_token;
 }
 
-export async function streamChat(token, question, { onCitations, onToken }) {
+// previousQuestions: the user's earlier questions in this conversation, oldest first.
+// The server rewrites a follow-up to stand alone and reports it in a "query" event.
+export async function streamChat(token, question, previousQuestions, { onQuery, onCitations, onToken }) {
   const res = await fetch(`${BASE}/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ question }),
+    body: JSON.stringify({ question, previous_questions: previousQuestions }),
   });
   if (res.status === 429 || res.status === 503) {
     // Our limits explain themselves in detail; Cloud Run's own 503 is not JSON.
@@ -50,6 +52,7 @@ export async function streamChat(token, question, { onCitations, onToken }) {
     for (const part of parts) {
       if (!part.startsWith("data: ")) continue;
       const event = JSON.parse(part.slice(6));
+      if (event.type === "query") onQuery?.(event.question);
       if (event.type === "citations") onCitations(event.items);
       if (event.type === "token") onToken(event.text);
       // The server failed mid-answer; Chat.jsx shows this message as an error bubble.
