@@ -13,6 +13,7 @@ from app.api.deps import get_db, get_current_user
 from app.api.streaming import ClosingStreamingResponse
 from app.config import settings
 from app.limits import LimitExceeded, admit, settle
+from app.rag.condense import standalone_question
 from app.rag.generator import NO_ANSWER, AnswerStats, stream_answer
 from app.rag.ranking import about_rulemaking
 from app.rag.retriever import search
@@ -73,10 +74,17 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             {"Retry-After": str(rejection.retry_after)},
         ) from exc
 
+    # A follow-up is rewritten to stand alone; the rewrite is what is searched and answered.
+    previous = request.previous_questions
+    rewrite_started = time.perf_counter()
+    query = standalone_question(question, previous)
+    rewrite_ms = _ms(time.perf_counter() - rewrite_started) if previous else None
+    rewritten = query != question
+
     # Retrieve before streaming starts, so the database session is done being used
     # by the time the response body begins.
     search_started = time.perf_counter()
-    chunks = search(session, question)
+    chunks = search(session, query)
     retrieval_ms = _ms(time.perf_counter() - search_started)
     citations = [
         Citation(
@@ -96,8 +104,8 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             user_id=user_id,
             question=question if settings.trace_questions else None,
             question_chars=len(question),
-            include_history=search_scope(question).include_history,
-            about_rulemaking=about_rulemaking(question),
+            include_history=search_scope(query).include_history,
+            about_rulemaking=about_rulemaking(query),
             sources=[
                 {"title": c.title, "article_no": c.article_no, "status": c.status, "distance": c.distance}
                 for c in chunks
@@ -115,6 +123,10 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             declined=answer == NO_ANSWER,
             answer_chars=len(answer),
             error=error,
+            previous_questions=len(previous),
+            rewritten=rewritten,
+            rewrite_ms=rewrite_ms,
+            standalone_question=query if rewritten and settings.trace_questions else None,
         )
 
     def events() -> Iterator[str]:
@@ -123,8 +135,10 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
         first_token_ms: int | None = None
         error: str | None = None
         try:
+            if rewritten:
+                yield sse({"type": "query", "question": query})
             yield sse({"type": "citations", "items": [c.model_dump() for c in citations]})
-            for token in stream_answer(question, chunks, stats=stats):
+            for token in stream_answer(query, chunks, stats=stats):
                 if first_token_ms is None:
                     first_token_ms = _ms(time.perf_counter() - arrived)
                 parts.append(token)

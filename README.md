@@ -6,4 +6,4 @@
 
 A retrieval-augmented support agent for U.S. federal labor regulations. It answers questions about wages, hours, overtime, family and medical leave, child labor and workplace safety, cites the exact regulation section behind every claim, and says so when the knowledge base has no answer.
 
-**Evaluation:** on a hand-reviewed set of 117 questions, accuracy rose from 66% to 85% (mean of three runs) over eight measured improvement rounds, three of them rejected. Method, judge calibration and every round are in [eval/README.md](eval/README.md).
+**Evaluation:** on a hand-reviewed set of 117 questions, accuracy rose from 66% to 86% (mean of three runs) over nine measured improvement rounds, three of them rejected. Method, judge calibration and every round are in [eval/README.md](eval/README.md).

@@ -9,6 +9,9 @@ every answer, verdict and search passage (HyDE) is cached under eval/.cache/. Wh
 the run stops; run the same command the next day and it continues where it stopped. The
 summary is written only once every selected question has a verdict.
 
+A follow-up (a row with a previous question) is first rewritten to stand alone, as /chat
+does (docs/specs/multi-turn.md); the rewrite is searched and answered, and cached too.
+
 With --runs N every question is answered N times, each run with fresh answers (run 1
 reuses the answers cached before runs existed); verdicts are cached by answer text, so they
 are shared across runs.
@@ -27,13 +30,16 @@ import pathlib
 import sys
 import time
 from datetime import date
+from types import SimpleNamespace
 
 from groq import BadRequestError, RateLimitError
 
+import app.rag.condense
 import app.rag.retriever
 from app.config import settings
 from app.db import SessionLocal
 from app.ingest.embedder import embed_query
+from app.rag.condense import standalone_question
 from app.rag.generator import NO_ANSWER, build_messages, get_client
 from app.rag.hyde import HYDE_PROMPT, hypothetical_passage
 from app.rag.retriever import search
@@ -159,6 +165,42 @@ class CachedPassages:
         return entry["text"].strip() or None
 
 
+class CachedRewrites:
+    """Stands in for the client of app.rag.condense during a run, so follow-up rewrites are
+    cached like answers and verdicts (kind "rewrite", keyed by model and messages), while
+    the prompt and the fallbacks stay those of the production standalone_question.
+
+    standalone_question turns every error into "use the question as asked", StopRun
+    included, so a stop is also kept in `stop` for the runner to raise. `seconds` is the
+    rewrite call's own duration since the last reset, taken from the cache entry.
+    """
+
+    def __init__(self) -> None:
+        # standalone_question calls get_client().chat.completions.create(...)
+        self.chat = SimpleNamespace(completions=self)
+        self.reset()
+
+    def reset(self) -> None:
+        self.seconds = 0.0
+        self.stop: StopRun | None = None
+
+    def create(self, **kwargs):
+        payload = {"model": kwargs["model"], "messages": kwargs["messages"]}
+
+        def call() -> dict:
+            started = time.perf_counter()
+            response = get_client().chat.completions.create(**kwargs)
+            return {"text": response.choices[0].message.content, "seconds": time.perf_counter() - started}
+
+        try:
+            entry = cached_call("rewrite", payload, call)
+        except StopRun as exc:
+            self.stop = exc
+            raise
+        self.seconds += entry["seconds"]
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=entry["text"]))])
+
+
 def answer(question: str, chunks, run: int = 1) -> dict:
     if not chunks:  # same short-cut as stream_answer
         return {"text": NO_ANSWER, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0}
@@ -256,6 +298,8 @@ def main() -> None:
     embed_query("warm up")  # load the embedding model before timing anything
     passages = CachedPassages()
     app.rag.retriever.passage_or_none = passages
+    rewrites = CachedRewrites()
+    app.rag.condense.get_client = lambda: rewrites
     results, stopped = [], None
     with SessionLocal() as session:
         for run in range(1, args.runs + 1):
@@ -265,14 +309,21 @@ def main() -> None:
                 print(f"run {run}/{args.runs}")
             for i, row in enumerate(rows, 1):
                 try:
+                    rewrites.reset()
+                    if row["previous_question"]:
+                        query = standalone_question(row["question"], [row["previous_question"]])
+                        if rewrites.stop:
+                            raise rewrites.stop
+                    else:
+                        query = row["question"]
                     passages.reset()
                     started = time.perf_counter()
-                    chunks = search(session, row["question"])
+                    chunks = search(session, query)
                     # The passage call's own duration counts; its cache lookup and pause do not.
                     retrieval_s = time.perf_counter() - started - passages.spent + passages.seconds
                     expected = parse_sources(row["expected_sources"])
                     retrieved = [(c.title, c.article_no) for c in chunks]
-                    reply = answer(row["question"], chunks, run=run)
+                    reply = answer(query, chunks, run=run)
                     verdict = judge(row, reply["text"])
                 except StopRun as exc:
                     stopped = str(exc)
@@ -280,12 +331,14 @@ def main() -> None:
                 cost = query_cost(reply["prompt_tokens"], reply["completion_tokens"], INPUT_PER_MILLION, OUTPUT_PER_MILLION)
                 results.append({
                     "id": row["id"], "run": run, "type": row["type"], "expected_behavior": row["expected_behavior"],
+                    "query": query,
                     "recall_hit": source_hit(expected, retrieved) if expected else None,
                     # Hit anywhere in what the model was given (top_k plus passage chunks), next to recall@5.
                     "context_hit": source_hit(expected, retrieved, k=len(retrieved)) if expected else None,
                     "document_hit": document_hit(expected, retrieved) if expected else None,
                     "verdict": verdict["verdict"], "reason": verdict["reason"],
-                    "latency_s": retrieval_s + reply["seconds"],
+                    # The rewrite call's own duration counts, as in /chat.
+                    "latency_s": rewrites.seconds + retrieval_s + reply["seconds"],
                     "prompt_tokens": reply["prompt_tokens"], "completion_tokens": reply["completion_tokens"],
                     "cost_usd": cost,
                     "retrieved": "; ".join(f"{t} | {a}" for t, a in retrieved),

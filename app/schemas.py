@@ -1,8 +1,14 @@
+from typing import Annotated
+
 from pydantic import BaseModel, EmailStr, Field
+
+Question = Annotated[str, Field(min_length=1, max_length=500)]
 
 
 class ChatRequest(BaseModel):
-    question: str = Field(min_length=1, max_length=500)
+    question: Question
+    # The conversation's earlier questions, oldest first (docs/specs/multi-turn.md)
+    previous_questions: list[Question] = Field(default_factory=list, max_length=10)
 
 
 class Citation(BaseModel):

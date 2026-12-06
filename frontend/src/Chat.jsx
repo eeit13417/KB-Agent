@@ -3,6 +3,9 @@ import { streamChat } from "./api";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+// Earlier questions sent with each question, so the server can resolve "it" or "that".
+const PREVIOUS_QUESTIONS = 3;
+
 // Pieces of one long section share a label; list each section once, at its best rank.
 // The server sends citations sorted by distance, so the first one seen is the closest.
 function uniqueSources(citations) {
@@ -31,21 +34,21 @@ export default function Chat({ token, onLogout }) {
     const question = input.trim();
     if (!question || busy) return;
 
+    const previousQuestions = messages
+      .filter((message) => message.role === "user")
+      .map((message) => message.text)
+      .slice(-PREVIOUS_QUESTIONS);
+
     setInput("");
     setBusy(true);
     setCitations([]);
     setMessages((prev) => [...prev, { role: "user", text: question }, { role: "assistant", text: "" }]);
 
     try {
-      await streamChat(token, question, {
+      await streamChat(token, question, previousQuestions, {
+        onQuery: (query) => updateLast((last) => ({ ...last, query })),
         onCitations: setCitations,
-        onToken: (text) =>
-          setMessages((prev) => {
-            const next = [...prev];
-            const last = next[next.length - 1];
-            next[next.length - 1] = { ...last, text: last.text + text };
-            return next;
-          }),
+        onToken: (text) => updateLast((last) => ({ ...last, text: last.text + text })),
       });
     } catch (err) {
       setMessages((prev) => [...prev, { role: "error", text: err.message }]);
@@ -54,13 +57,32 @@ export default function Chat({ token, onLogout }) {
     }
   }
 
+  // Replace the last message (the assistant answer being streamed).
+  function updateLast(change) {
+    setMessages((prev) => {
+      const next = [...prev];
+      next[next.length - 1] = change(next[next.length - 1]);
+      return next;
+    });
+  }
+
+  // The previous questions are read from the messages, so clearing these clears them too.
+  function newConversation() {
+    setMessages([]);
+    setCitations([]);
+    setInput("");
+  }
+
   const sources = uniqueSources(citations);
 
   return (
     <div className="app">
       <header className="topbar">
         <span className="brand">US Labor Law Assistant</span>
-        <button className="link" onClick={onLogout}>Log out</button>
+        <div className="topbar-actions">
+          <button className="link" onClick={newConversation} disabled={busy}>New conversation</button>
+          <button className="link" onClick={onLogout}>Log out</button>
+        </div>
       </header>
 
       <main className="layout">
@@ -71,11 +93,14 @@ export default function Chat({ token, onLogout }) {
             {messages.map((message, index) => (
               <div key={index} className={`bubble ${message.role}`}>
                 {message.role === "assistant" ? (
-                  message.text ? (
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.text}</ReactMarkdown>
-                  ) : (
-                    <span className="typing">···</span>
-                  )
+                  <>
+                    {message.query && <p className="muted searched-for">Searched for: {message.query}</p>}
+                    {message.text ? (
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.text}</ReactMarkdown>
+                    ) : (
+                      <span className="typing">···</span>
+                    )}
+                  </>
                 ) : (
                   message.text
                 )}
