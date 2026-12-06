@@ -6,8 +6,8 @@ the per-question results are in `results/`.
 
 ## Results so far
 
-Nine improvement rounds, each one change measured against targets fixed before the run.
-Six were accepted and three were rejected. From the baseline to the current version
+Ten improvement rounds, each one change measured against targets fixed before the run.
+Six were accepted and four were rejected. From the baseline to the current version
 (round `r9-multi-turn`, mean of three runs), on the 117 questions the baseline had:
 
 | | Baseline | Current (r9) |
@@ -177,6 +177,7 @@ rejects the round. The full write-up of each round is in its pull request.
 | r8-baseline-132 (3 runs) | r8 again on the 132 questions, as the baseline for r9 | 80% | 70% | 6% | |
 | r9-multi-turn (3 runs) | Rewrite a follow-up question to stand alone before searching and answering | 83% | 72% | 6% | Missed a target (h041 broken) |
 | r9, h041 corrected (3 runs) | The same answers, h041 judged again against its corrected reference (baseline unchanged at 80%) | **84%** | 72% | 6% | Accepted |
+| r10-whd-fact-sheets-2 (3 runs) | Add three more WHD fact sheets (#15 tipped employees, #22A travel time, #28 FMLA) | 86% | 71% | 6% | Rejected (one target) |
 
 ### r1: search past versions when asked
 
@@ -474,6 +475,62 @@ Still wrong: m004 (the answer reads § 785.37 the wrong way round), m005 in the 
 whose "minimum wage now" retrieves 29 CFR Part 10 again, the problem r7 and r8 addressed for
 u001.
 
+### r10: three more WHD fact sheets, rejected on one target
+
+r8's fact sheets worked without crowding anything out, so r10 tried three more, each chosen
+for a follow-up that r9 still got wrong and whose answer the fact sheet states in one sentence:
+#15 (tipped employees) for m001, the maximum tip credit of $5.12; #22A (travel time) for m004,
+where all three r9 answers said a same-day trip to another city is *not* hours worked; and
+#28 (FMLA) for h037, eligibility. The plan first named #22 (hours worked), but its travel
+section only points to #22A and the rest restates Part 785, so #22A replaced it before
+anything was loaded. 26 chunks in all, almost twice r8's 14. No code changed.
+
+**Retrieval alone, before the run.** With the fact sheet pages added as further expected
+sources of the target questions (and of u004, which #28 also answers):
+
+- Every target page reached its question's 10 chunks: #15 p. 1 for m001 (third), #22A p. 2
+  for m004 (second, below § 785.37), #28 p. 1 for h037 (seventh) and u004 (first).
+- 24 of 132 questions' 10 chunks changed, against r8's 8 of 122, and no question lost an
+  expected source from its 10 (context hits 95 of 115 before and after). recall@5 fell from
+  83 to 82: c023 (§ 516.28) and h042 (§ 785.38) moved from the top 5 to the top 10, u004 rose.
+- Six `no_answer` questions received new chunks. h015 ("What is the minimum cash wage for
+  tipped workers in New York?") received four from #15, including "the federal direct (or
+  cash) wage of $2.13 per hour"; h019 received #15's last page, mostly boilerplate, first.
+  c001 and c002, on the federal contractor tip rules (Executive Order 13658), received #15's
+  FLSA figures, the "right topic, wrong rule" pattern of r5 and r7.
+
+The round was run as specified, leaving the harm, if any, to the targets.
+
+| | Baseline (r9, re-judged) | r10 |
+|---|---|---|
+| Mean correct per run | 112.33 | **115.00** |
+| m001 (maximum tip credit) | partial ×3 | **correct ×2**, partial ×1 |
+| m004 (same-day trip to another city) | incorrect ×3 | **correct ×3** |
+| h037 (FMLA hours) | partial ×3 | partial ×3 |
+| Fixed / broken | | m001, m004, u004 / none |
+| Hallucination (3 runs) | 3 of 51 | 3 of 51 |
+| Expected source in context (3 runs) | 285 of 345 | 285 of 345 |
+| P50 latency | 1.17 s | 1.17 s |
+
+Six of seven targets were met; h037 was not, and the round was rejected. None of the risks the
+retrieval check found did harm: h015 to h020 declined in every run, and c001, c002, c022,
+c023, h042 and h045 stayed correct in every run. The fact sheets did what they were added for:
+m004's answers now state the rule the right way round, citing § 785.37 and #22A; m001 gives
+$5.12; u004 went from partial to correct in all three runs.
+
+The miss lies in the target, not the data. h037 asks "How many hours do I need to have worked
+to qualify for it?", and all three answers give the 1,250 hours, citing #28. Its reference
+also requires the 12 months of service and the 50 employees within 75 miles, which the
+question does not ask for, the case recorded under r9 and left unchanged then. With the
+question asking only about hours, no fact sheet could make those conditions appear, and the
+target should not have been set; it is reported here as a mistake in the spec. h037's
+reference is not corrected after the fact: the test set was already corrected once after a
+round (h041, r9), and doing so again would make the targets mean little.
+
+The three documents were deleted from the knowledge base, which retrieves exactly as before
+for all 132 questions, and the expected sources added for this round were reverted. Neon and
+the live site were never changed.
+
 ## Remaining errors
 
 Round r3 misses 17 of 100 `answer` and `resist` questions and gives one answer it should
@@ -496,9 +553,12 @@ table is r3's analysis:
 1. **Follow-ups about the answer.** r9 sends only earlier questions, so "What about the
    second exception?" cannot be resolved. The last answer, truncated, could be added if users
    need it, measured with new follow-ups of that kind.
-2. **More WHD fact sheets**, one small set per round (#15 tipped employees, #22 hours worked,
-   #28 FMLA), each with questions written for it and the same check for crowding out that r8
-   used.
+2. **A review of the reference answers, then r10 again.** h041 (r9) and h037 (r10) both
+   failed because their reference asked for more than their question did. Checking all 132
+   references against one written rule, and judging the baseline again with any corrections,
+   would let r10's fact sheets, which fixed m001, m004 and u004 without harm, be measured again
+   against the same targets. The review would be motivated by those two questions, and its
+   report would say so.
 3. **Questions whose words never appear in the section that answers them**, as h047's do in
    § 541.600. A fact sheet answered h047 in r8, but § 541.600 itself is still not retrieved.
    LLM rewriting lost recall (r3); a keyword search next to the vector search was prototyped
