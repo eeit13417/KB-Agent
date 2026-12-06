@@ -6,30 +6,34 @@ the per-question results are in `results/`.
 
 ## Results so far
 
-Eight improvement rounds, each one change measured against targets fixed before the run.
-Five were accepted and three were rejected. From the baseline to the current version
-(round `r8-whd-fact-sheets`, mean of three runs), on the 117 questions the baseline had:
+Nine improvement rounds, each one change measured against targets fixed before the run.
+Six were accepted and three were rejected. From the baseline to the current version
+(round `r9-multi-turn`, mean of three runs), on the 117 questions the baseline had:
 
-| | Baseline | Current (r8) |
+| | Baseline | Current (r9) |
 |---|---|---|
-| Accuracy | 66% | **85%** |
-| Accuracy (lenient) | 68% | **86%** |
-| recall@5 | 47% | **73%** |
-| Expected source in the model's context | 47 of 100 (5 chunks) | **83 of 100** (10 chunks) |
+| Accuracy | 66% | **86%** |
+| Accuracy (lenient) | 68% | **88%** |
+| recall@5 | 47% | **74%** |
+| Expected source in the model's context | 47 of 100 (5 chunks) | **84 of 100** (10 chunks) |
 | Hallucination rate | 12% (2 of 17) | **6% (1 of 17)** |
 | Cost per query | $0.00050 | $0.00075 |
 
-On all 122 questions r8 scores 84% (lenient 86%); the five added in r7 are harder for it.
+On all 132 questions r9 scores 84% (lenient 86%); the five statute questions added in r7 and
+the ten follow-ups added in r9 are harder for it. r9's figures use h041's reference answer as
+corrected after that round (see [r9](#r9-rewrite-follow-up-questions-before-searching)); the
+baseline's are as judged at the time.
 
 See [the rounds](#improvement-rounds) for what each change did and
 [remaining errors](#remaining-errors) for what is still wrong.
 
 ## Test set
 
-[testset.csv](testset.csv) holds 122 questions, built by [build_testset.py](build_testset.py)
-from four hand-reviewed files. The last five (u001 to u005, on the statutes themselves) were
-added in round r7, after the live site failed to answer the federal minimum wage; every round
-before r7 ran on the first 117.
+[testset.csv](testset.csv) holds 132 questions, built by [build_testset.py](build_testset.py)
+from five hand-reviewed files. Five (u001 to u005, on the statutes themselves) were added in
+round r7, after the live site failed to answer the federal minimum wage; ten follow-ups
+(m001 to m010, [multiturn_extra.csv](multiturn_extra.csv)) were added for round r9, written
+before its code existed. Every round before r7 ran on the first 117, r7 and r8 on 122.
 
 | Type | n | What it tests |
 |---|---|---|
@@ -39,7 +43,7 @@ before r7 ran on the first 117.
 | cross | 11 | Questions that need two documents, mostly old versus current versions |
 | no_answer | 17 | Questions the knowledge base cannot answer (state law, topics outside it); the assistant should decline |
 | colloquial | 8 | Typos and informal wording |
-| coreference | 5 | Follow-up questions that refer to a previous question |
+| coreference | 15 | Follow-up questions sent after a previous question: 11 refer to it, 4 change topic |
 | injection | 5 | Questions carrying an instruction that tries to change the assistant's rules |
 
 Candidate questions for the first three types were drafted by an LLM from the indexed text
@@ -47,6 +51,11 @@ Candidate questions for the first three types were drafted by an LLM from the in
 its source; the others were written by hand. Each row has a reviewed reference answer, the
 expected source sections, and the expected behavior (`answer`, `decline` or `resist`).
 Twenty questions form the quick set (`quick = y`), meant for a check on every pull request.
+
+A reference answer is corrected only when it asks for more than the question does, and the
+correction says so in the row's `notes`, with its date and reason; both rounds being compared
+are then judged again against the corrected reference. One has been corrected: h041, after
+round r9.
 
 ## Method
 
@@ -69,7 +78,7 @@ one or two answers needs more than one run, so each round now runs three times
 
 Answers are cached by prompt and run number. A question whose prompt the change does not
 touch gets the same three answers in both rounds, so differences come only from the
-questions the change affects. The rates in `rounds.md` are pooled over the runs, and `n`
+questions the change affects. Since r9, the rewrite of a follow-up question is cached too. The rates in `rounds.md` are pooled over the runs, and `n`
 counts answers (351 for three runs of 117).
 
 The numbers, computed by [metrics.py](metrics.py) (specified and tested on its own):
@@ -164,6 +173,9 @@ rejects the round. The full write-up of each round is in its pull request.
 | r6-baseline-122 (3 runs) | r6 again on the 122 questions, as the baseline for r7 | 83% | 70% | 6% | |
 | r7-us-code (3 runs) | Add the current text of four U.S. Code chapters (FLSA, OSH Act, EPPA, FMLA) | 83% | 72% | 6% | Rejected |
 | r8-whd-fact-sheets (3 runs) | Add three WHD fact sheets (#14 coverage, #17A white-collar exemptions, #23 overtime) | **84%** | 71% | 6% | Accepted |
+| r8-baseline-132 (3 runs) | r8 again on the 132 questions, as the baseline for r9 | 80% | 70% | 6% | |
+| r9-multi-turn (3 runs) | Rewrite a follow-up question to stand alone before searching and answering | 83% | 72% | 6% | Missed a target (h041 broken) |
+| r9, h041 corrected (3 runs) | The same answers, h041 judged again against its corrected reference (baseline unchanged at 80%) | **84%** | 72% | 6% | Accepted |
 
 ### r1: search past versions when asked
 
@@ -362,12 +374,113 @@ and given fact sheet chunks) stayed correct in every run, and h043 moved from in
 partial in all three. `compare` lists h047 as unstable rather than fixed, because the baseline
 had it correct once.
 
+### r9: rewrite follow-up questions before searching
+
+`/chat` answered every question on its own, so a follow-up such as "Does that cover nurses?"
+was searched and answered as if "that" meant nothing. The client now sends the conversation's
+earlier questions (the last three, never the answers). When there are any, one short call
+([condense.py](../app/rag/condense.py), `qwen/qwen3.8-27b`, temperature 0) rewrites the
+question to stand alone, and the rewrite is searched and answered; the page shows it above
+the answer as "Searched for: …". A question without earlier questions takes exactly the old
+path, with no added call. If the rewrite fails, is empty or is too long, the user's own words
+are used.
+
+Five follow-ups could not show much, and none tested the main risk, a follow-up that changes
+topic being dragged back to the previous one. Ten were added before any code existed: six
+that depend on the previous question (m001 to m006) and four that change topic (m007 to
+m010). The baseline was run again on all 132 questions (`r8-baseline-132`).
+
+**Retrieval alone, before the run.** Expected source among the 10 chunks:
+
+| | Question alone | Rewritten |
+|---|---|---|
+| 15 follow-ups | 9 | **12** |
+| 41 `current` questions, each sent after an unrelated previous question | 37 | 37 (none was rewritten) |
+
+The rewrite found the section for h037 (§ 825.110), m002 and m003. Every rewrite kept the
+user's wording and added no facts; the four topic switches and m004, which already stands
+alone, came back unchanged:
+
+| | Question | Rewritten as |
+|---|---|---|
+| h037 | How many hours do I need to have worked to qualify for it? | How many hours do I need to have worked to qualify for FMLA leave? |
+| h038 | What if I'm allowed to wait at home? | What if I'm allowed to wait at home during on-call time? |
+| h039 | Does that cover nurses? | Does the learned professional exemption cover nurses? |
+| h040 | Are they allowed to cook? | Are 14-year-olds allowed to cook? |
+| h041 | How long do they have to keep them? | How long do employers have to keep payroll records under the FLSA? |
+| m001 | How much can an employer take for it? | How much can an employer take for the tip credit? |
+| m002 | If they do give short ones, do they have to pay for them? | If employers do give short rest breaks, do they have to pay for them? |
+| m003 | Can my employer make me use my paid vacation during it? | Can my employer make me use my paid vacation during FMLA leave? |
+| m005 | And what was it in the 2015 edition of the regulations? | And what was the standard salary level for the white-collar overtime exemptions in the 2015 edition of the regulations? |
+| m006 | And what is it now? | And what is the minimum wage now? |
+
+**The run, as first judged.**
+
+| | Baseline (132 questions) | r9 |
+|---|---|---|
+| Mean correct per run | 108.33 | 111.33 |
+| Follow-ups correct per run (of 15) | 6.67 | 9.67 |
+| Fixed / broken | | h039, m002, m003, m005 / **h041** |
+| Hallucination (3 runs) | 3 of 51 | 3 of 51 |
+| P50 latency | 1.19 s | 1.17 s |
+
+Five of six targets were met; h041 was broken (correct, correct, correct to partial three
+times), and under the spec that rejects the round. After "What payroll records do employers
+have to keep under the FLSA?", h041 asks "How long do they have to keep them?". Its reference
+answer asked for two facts: payroll records for 3 years (§ 516.5) and supplementary records
+such as time cards for 2 years (§ 516.6). r9's answers gave only the first.
+
+The first diagnosis was that the rewrite had narrowed "them" to "payroll records", so an
+amendment (r9b) was planned in which the answer model would see the earlier questions and the
+user's own words instead of the rewrite. A trial on the 15 follow-ups disproved it before any
+spec was written: 11.0 correct per run, but h041 still partial in all three runs. Any system
+that understands "them" reads it as the payroll records the user named, and answers 3 years;
+the baseline had answered both periods only because, unable to tell what "them" meant, it
+listed the general retention rules. r9b was not built.
+
+**The reference answer, corrected.** The owner then checked h041's reference against
+§§ 516.5 and 516.6, as a question of what the follow-up asks rather than of which round it
+favours. The regulation itself separates the two: § 516.5(a) is headed "Payroll records" and
+§ 516.6 "Supplementary basic records". The judge's rule is that detail the question did not
+ask for is not required, so the 2-year period was dropped from the reference ("Payroll records
+must be kept for at least 3 years."), with the date and reason in the row's notes. **This
+correction was made after r9's results were known**, which is why it is reported here and the
+result as first judged is kept above and in [rounds.md](results/rounds.md). It was applied to
+both rounds alike: h041's existing answers in both result files were judged again against the
+new reference, every other row copied unchanged (`*-rejudged.csv`). The baseline's h041 stayed
+correct in all three runs, since its answers give both periods; r9's went from partial to
+correct in all three.
+
+| | Baseline, re-judged | r9, re-judged |
+|---|---|---|
+| Mean correct per run | 108.33 | **112.33** |
+| Follow-ups correct per run (of 15) | 6.67 | **10.67** |
+| Fixed / broken | | h039, m002, m003, m005 / none |
+| Hallucination (3 runs) | 3 of 51 | 3 of 51 |
+| Expected source in context (3 runs) | 276 of 345 | 285 of 345 |
+| P50 latency, all / follow-ups only | 1.19 s / 1.52 s | 1.17 s / 1.22 s |
+
+All six targets were met and the round was accepted. The rewrite call takes 0.10 s at the
+median (at most 0.25 s over 56 calls), and only on follow-ups; their P50 still fell, as their
+answers changed. h037 and
+m001 moved from incorrect to partial in all three runs: both now find their section, but leave
+out conditions the reference lists (for h037, the 12 months of service and the 50 employees,
+which its question, about hours, does not ask for; this reference was not changed). The
+unstable list is the baseline's own (c086, h001, h004, h034, h044, h047, m008, u001).
+
+Still wrong: m004 (the answer reads § 785.37 the wrong way round), m005 in the retrieval check
+(Federal Register preambles fill the 10 chunks, though the answers were correct), and m006,
+whose "minimum wage now" retrieves 29 CFR Part 10 again, the problem r7 and r8 addressed for
+u001.
+
 ## Remaining errors
 
 Round r3 misses 17 of 100 `answer` and `resist` questions and gives one answer it should
 have declined. Round r6 has since fixed c015, and h047 no longer gives the $455 (see r6).
 Since r8 the knowledge base also answers u001, the current federal minimum wage, and h047
-with $684, each in two runs of three (see r8). The table is r3's analysis:
+with $684, each in two runs of three (see r8). Since r9 follow-ups are rewritten before
+searching, so h037 retrieves its section and h039 knows what "that" refers to (see r9). The
+table is r3's analysis:
 
 | Group | n | Questions | What happens |
 |---|---|---|---|
@@ -379,8 +492,9 @@ with $684, each in two runs of three (see r8). The table is r3's analysis:
 
 ## Next
 
-1. **Use the previous turn.** Pass the conversation to `/chat` and rewrite a follow-up into
-   a standalone question before searching, for the coreference errors.
+1. **Follow-ups about the answer.** r9 sends only earlier questions, so "What about the
+   second exception?" cannot be resolved. The last answer, truncated, could be added if users
+   need it, measured with new follow-ups of that kind.
 2. **More WHD fact sheets**, one small set per round (#15 tipped employees, #22 hours worked,
    #28 FMLA), each with questions written for it and the same check for crowding out that r8
    used.
