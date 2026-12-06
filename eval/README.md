@@ -54,7 +54,8 @@ Twenty questions form the quick set (`quick = y`), meant for a check on every pu
 
 A reference answer is corrected only when it asks for more than the question does, and the
 correction says so in the row's `notes`, with its date and reason; both rounds being compared
-are then judged again against the corrected reference. One has been corrected: h041, after
+are then judged again against the corrected reference, answers unchanged
+([rejudge.py](rejudge.py)). One has been corrected: h041, after
 round r9.
 
 ## Method
@@ -447,7 +448,7 @@ must be kept for at least 3 years."), with the date and reason in the row's note
 correction was made after r9's results were known**, which is why it is reported here and the
 result as first judged is kept above and in [rounds.md](results/rounds.md). It was applied to
 both rounds alike: h041's existing answers in both result files were judged again against the
-new reference, every other row copied unchanged (`*-rejudged.csv`). The baseline's h041 stayed
+new reference by [rejudge.py](rejudge.py), every other row copied unchanged (`*-rejudged.csv`). The baseline's h041 stayed
 correct in all three runs, since its answers give both periods; r9's went from partial to
 correct in all three.
 
