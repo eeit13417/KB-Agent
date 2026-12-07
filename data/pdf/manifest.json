@@ -4,14 +4,29 @@
     "category": "Wage and hour (FLSA)",
     "source_url": "https://www.dol.gov/agencies/whd/fact-sheets/14-flsa-coverage"
   },
+  "whdfs15.pdf": {
+    "title": "WHD Fact Sheet #15: Tipped Employees Under the Fair Labor Standards Act (FLSA)",
+    "category": "Wage and hour (FLSA)",
+    "source_url": "https://www.dol.gov/agencies/whd/fact-sheets/15-tipped-employees-flsa"
+  },
   "whdfs17a.pdf": {
     "title": "WHD Fact Sheet #17A: Exemption for Executive, Administrative, Professional, Computer & Outside Sales Employees Under the FLSA",
     "category": "Wage and hour (FLSA)",
     "source_url": "https://www.dol.gov/agencies/whd/fact-sheets/17a-overtime"
   },
+  "whdfs22a.pdf": {
+    "title": "WHD Fact Sheet #22A: Determining when Travel Time is Hours Worked Under the Fair Labor Standards Act (FLSA)",
+    "category": "Wage and hour (FLSA)",
+    "source_url": "https://www.dol.gov/agencies/whd/fact-sheets/22a-flsa-travel-time"
+  },
   "whdfs23.pdf": {
     "title": "WHD Fact Sheet #23: Overtime Pay Requirements of the FLSA",
     "category": "Wage and hour (FLSA)",
     "source_url": "https://www.dol.gov/agencies/whd/fact-sheets/23-flsa-overtime-pay"
+  },
+  "whdfs28.pdf": {
+    "title": "WHD Fact Sheet #28: The Family and Medical Leave Act",
+    "category": "Family and medical leave (FMLA)",
+    "source_url": "https://www.dol.gov/agencies/whd/fact-sheets/28-fmla"
   }
 }

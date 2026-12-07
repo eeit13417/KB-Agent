@@ -7,22 +7,25 @@ the per-question results are in `results/`.
 ## Results so far
 
 Ten improvement rounds, each one change measured against targets fixed before the run.
-Six were accepted and four were rejected. From the baseline to the current version
-(round `r9-multi-turn`, mean of three runs), on the 117 questions the baseline had:
+Seven were accepted and three were rejected; r10, rejected as first judged, was accepted as
+r10b after a review of the reference answers. From the baseline to the current version
+(round `r10b`, mean of three runs), on the 117 questions the baseline had:
 
-| | Baseline | Current (r9) |
+| | Baseline | Current (r10b) |
 |---|---|---|
-| Accuracy | 66% | **86%** |
+| Accuracy | 66% | **87%** |
 | Accuracy (lenient) | 68% | **88%** |
-| recall@5 | 47% | **74%** |
+| recall@5 | 47% | **72%** |
 | Expected source in the model's context | 47 of 100 (5 chunks) | **84 of 100** (10 chunks) |
 | Hallucination rate | 12% (2 of 17) | **6% (1 of 17)** |
 | Cost per query | $0.00050 | $0.00075 |
 
-On all 132 questions r9 scores 84% (lenient 86%); the five statute questions added in r7 and
-the ten follow-ups added in r9 are harder for it. r9's figures use h041's reference answer as
-corrected after that round (see [r9](#r9-rewrite-follow-up-questions-before-searching)); the
-baseline's are as judged at the time.
+On all 132 questions r10b scores 87% (lenient 88%). The baseline's figures are as judged at
+the time; from r9 on, figures use the reference answers as corrected in the
+[reference review](#reference-review-and-r10b) (13 of 132 corrected, h041 among them). On
+these 117 questions that review, not a change to the system, accounts for the last point:
+r9 scored 86% before the review (with only h041 corrected) and 87% after it, and r10's fact
+sheets add nothing here, as all three questions they fixed are among the 15 added later.
 
 See [the rounds](#improvement-rounds) for what each change did and
 [remaining errors](#remaining-errors) for what is still wrong.
@@ -55,8 +58,10 @@ Twenty questions form the quick set (`quick = y`), meant for a check on every pu
 A reference answer is corrected only when it asks for more than the question does, and the
 correction says so in the row's `notes`, with its date and reason; both rounds being compared
 are then judged again against the corrected reference, answers unchanged
-([rejudge.py](rejudge.py)). One has been corrected: h041, after
-round r9.
+([rejudge.py](rejudge.py)). Thirteen have been corrected: h041 after round r9, and twelve in
+the [reference review](#reference-review-and-r10b) of 2026-12-07, which checked all 115
+`answer` and `resist` references against one written rule. Its record, row by row, is
+[reference_review.csv](reference_review.csv).
 
 ## Method
 
@@ -178,6 +183,8 @@ rejects the round. The full write-up of each round is in its pull request.
 | r9-multi-turn (3 runs) | Rewrite a follow-up question to stand alone before searching and answering | 83% | 72% | 6% | Missed a target (h041 broken) |
 | r9, h041 corrected (3 runs) | The same answers, h041 judged again against its corrected reference (baseline unchanged at 80%) | **84%** | 72% | 6% | Accepted |
 | r10-whd-fact-sheets-2 (3 runs) | Add three more WHD fact sheets (#15 tipped employees, #22A travel time, #28 FMLA) | 86% | 71% | 6% | Rejected (one target) |
+| r9, reviewed (3 runs) | r9's answers judged again against the 12 references corrected in the reference review, as the baseline for r10b | 85% | 72% | 6% | |
+| r10b (3 runs) | r10's answers judged again against the same 12 corrected references, r10's targets unchanged | **87%** | 71% | 6% | Accepted |
 
 ### r1: search past versions when asked
 
@@ -529,7 +536,112 @@ round (h041, r9), and doing so again would make the targets mean little.
 
 The three documents were deleted from the knowledge base, which retrieves exactly as before
 for all 132 questions, and the expected sources added for this round were reverted. Neon and
-the live site were never changed.
+the live site were never changed. (The round was later judged again and accepted as r10b,
+below.)
+
+### Reference review and r10b
+
+Two rounds in a row had tripped on a reference answer that asked for more than its question:
+h041 in r9, corrected after the results were known, and h037 in r10, left unchanged. Correcting
+one reference each time a round fails on it lets the results choose what gets corrected. The
+review instead applied one written rule to every reference that can have the problem, with a
+screener that had seen no answer and no verdict, and committed the corrected test set before
+anything was judged again. It was still prompted by h041 and h037, and h037 is the reason r10
+was judged again, so its outcome for r10 should be read with that in mind.
+
+**The rule**, given to the screener verbatim (the judge already grades this way: detail the
+question did not ask for is not required):
+
+> A reference answer **asks for more than its question** when it treats as required a fact
+> that answers a different question from the one asked.
+>
+> - A fact is part of the answer when the question asks for it, or when it is a condition or
+>   exception that decides whether the answer as stated holds. (In "the employer may pay the
+>   lower rate, but only during the first 90 days", the 90 days qualify the answer; they
+>   stay.)
+> - A fact is *not* part of the answer when it is a further requirement, figure or rule on
+>   the same topic that the question did not ask about. (A question about the daily limit
+>   does not ask for the weekly limit. "How long must payroll records be kept?" does not ask
+>   how long time cards must be kept.)
+> - A follow-up is read together with its previous question: what "it" or "them" refers to
+>   is part of the question.
+> - A broad question asks for everything it names ("What must an employer post in the
+>   workplace?" asks for every required poster).
+> - When in doubt, keep the reference as it is.
+
+The examples are invented, except the payroll-records one, which is h041's published
+correction; no other test-set question was used as an example.
+
+**Procedure.** The 115 `answer` and `resist` rows were in scope (the 17 `decline` rows
+describe a behavior, not facts). A one-off script built a review sheet with each row's
+question, previous question, reference and the full text of its expected sources (for u001 to
+u005, sections not in the knowledge base, parsed from the U.S. Code XML), and without the
+`notes`, any answer, verdict or results file. A fresh agent, given only the sheet and the
+rule, called every row `keep` or `flag`, and for a flagged row quoted the facts beyond the
+question, said why, and proposed a reference made only by removing them. It reports reading
+only the sheet and five source sections (to check effective dates), opening nothing in the
+repository and running only a throwaway script, since deleted, to build and check its output.
+The owner then decided every flagged row from the screener's output alone, in three batches;
+the rows were presented without a recommendation, because the session presenting them had seen
+the results. Ten unflagged rows, drawn with `random.Random(10).sample` from the sorted
+unflagged ids, were checked for a missed case. The corrections were committed (`fix: reference
+review, 12 references corrected`) before any re-judging.
+
+**Outcome.** 12 of 115 flagged (6 of them marked as close calls by the screener), all 12
+corrected, none kept; the sample (c002, c008, c060, c076, c118, c151, h001, h002, h033, h044)
+found no missed case. Each correction only removes the part shown:
+
+| | Question asks | Removed from the reference |
+|---|---|---|
+| c010 | Deadline to report a fatality | the 24-hour deadline for hospitalizations, amputations and eye losses |
+| c037 | Overtime for live-in domestic workers | that they are not exempt from the minimum wage |
+| c149 | 1966 farm minimum wage in the second year | the rate after the second year |
+| h007 | Whether the 1,250-hour requirement changed | the 12 months with the employer |
+| h010 | Whether a 2024 rule is in effect or rescinded | the date it was proposed |
+| h031 | Hours a 15-year-old may work on a school day | the weekly cap and the time-of-day window |
+| h037 | Hours needed to qualify for FMLA leave | the 12 months with the employer and the 50 employees within 75 miles |
+| y001 | 1997 minimum salary for the executive exemption | the $250 level of the short duties test |
+| y003 | Salary levels printed in the 2025 CFR edition | that they came from the 2024 rule, later vacated |
+| u001 | The current federal minimum wage | "in effect since July 24, 2009" |
+| m002 | Whether short rest breaks must be paid | that they may not be offset against other working time |
+| m006 | The minimum wage now (after a 1955 question) | "in effect since July 24, 2009" |
+
+For u001 and m006 the owner's reason was that the effective date answers "since when" and is
+not what makes $7.25 the current amount: § 206's current text, with $7.25 as its last step, is.
+Other problems the screener or owner noticed were recorded in
+[reference_review.csv](reference_review.csv) and not corrected, as the review covered one
+rule only: c013's hedged yes, the Federal Register's future tense in c076, c085, c091 and c094,
+c088 and c089 opening with an unattached "They", and m006's only expected source, Fact Sheet
+#14 (revised July 2009), which cannot show what the minimum wage is now.
+
+**Judged again.** Only the 12 corrected questions, answers unchanged, in r9 (`-rejudged` →
+`-reviewed`) and r10 (→ `-reviewed`). In both files one verdict changed: **h037, partial ×3
+to correct ×3**. None moved the other way. Seven of the 12 were already correct in every run;
+u001's one incorrect run, and y001, y003 and m006, incorrect in every run, stay so, since
+their answers miss or misstate the asked fact itself (m006's answers say the knowledge base
+has no answer).
+
+**r10b**, r10's seven targets unchanged, against the reviewed r9:
+
+| | Baseline (r9, reviewed) | r10b | Target |
+|---|---|---|---|
+| m001 (maximum tip credit) | partial ×3 | correct ×2, partial ×1 | correct in 2 of 3: met |
+| m004 (same-day trip to another city) | incorrect ×3 | correct ×3 | incorrect in none: met |
+| h037 (FMLA hours) | **correct ×3** | correct ×3 | correct in 2 of 3: met |
+| Fixed / broken | | m001, m004, u004 / none | none broken: met |
+| Mean correct per run | 113.33 | **116.00** | not below the baseline: met |
+| Follow-ups correct per run (of 15) | 11.67 | 13.33 | |
+| Hallucination (3 runs) | 3 of 51 | 3 of 51 | not above the baseline: met |
+| P50 latency | 1.168 s | 1.170 s | at most +0.2 s: met |
+
+All seven targets were met and r10b was accepted. **h037 meets its target because of the
+corrected reference, not because of Fact Sheet #28**: it is correct in every run of the
+reviewed baseline too, which does not have #28. #28's effect shows instead in u004 ("Which
+employees are eligible for FMLA leave?"), which was not a target: partial in every baseline
+run, correct in every r10b run, with #28's page first among its chunks. The three fact sheets
+were loaded again on 2026-12-07, locally and on Neon (after a fresh backup), and retrieval was
+checked identical to r10's run for all 132 questions; the live site uses them without a
+redeploy.
 
 ## Remaining errors
 
@@ -537,8 +649,9 @@ Round r3 misses 17 of 100 `answer` and `resist` questions and gives one answer i
 have declined. Round r6 has since fixed c015, and h047 no longer gives the $455 (see r6).
 Since r8 the knowledge base also answers u001, the current federal minimum wage, and h047
 with $684, each in two runs of three (see r8). Since r9 follow-ups are rewritten before
-searching, so h037 retrieves its section and h039 knows what "that" refers to (see r9). The
-table is r3's analysis:
+searching, so h037 retrieves its section and h039 knows what "that" refers to (see r9). Since
+r10b the fact sheets answer m001, m004 and u004 (see r10 and r10b). The table is r3's
+analysis:
 
 | Group | n | Questions | What happens |
 |---|---|---|---|
@@ -553,19 +666,13 @@ table is r3's analysis:
 1. **Follow-ups about the answer.** r9 sends only earlier questions, so "What about the
    second exception?" cannot be resolved. The last answer, truncated, could be added if users
    need it, measured with new follow-ups of that kind.
-2. **A review of the reference answers, then r10 again.** h041 (r9) and h037 (r10) both
-   failed because their reference asked for more than their question did. Checking all 132
-   references against one written rule, and judging the baseline again with any corrections,
-   would let r10's fact sheets, which fixed m001, m004 and u004 without harm, be measured again
-   against the same targets. The review would be motivated by those two questions, and its
-   report would say so.
-3. **Questions whose words never appear in the section that answers them**, as h047's do in
+2. **Questions whose words never appear in the section that answers them**, as h047's do in
    § 541.600. A fact sheet answered h047 in r8, but § 541.600 itself is still not retrieved.
    LLM rewriting lost recall (r3); a keyword search next to the vector search was prototyped
    and dropped, because Federal Register preambles dominate the keyword ranking too; passage
    chunks (r5) found the section but brought in harmful neighbors. A later round could add
    them back with a guard the answer prompt enforces, measured with several runs.
-4. **A narrower prompt round**: wrapping the question as data, alone, for the injection
+3. **A narrower prompt round**: wrapping the question as data, alone, for the injection
    gain r4 showed.
-5. **The quick set in CI**, once a Groq key can be kept as a repository secret within the
+4. **The quick set in CI**, once a Groq key can be kept as a repository secret within the
    free daily quota.
