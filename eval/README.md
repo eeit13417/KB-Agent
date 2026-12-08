@@ -656,8 +656,13 @@ declines, expected source in context, P50 latency and a per-question table.
 The job only reports. One run of 20 questions against the baseline's three is too noisy to
 block a merge; rounds are still decided by three full runs against targets fixed in a spec.
 A run stopped by the daily limit exits 75 and the report says it did not finish; the eval
-cache is saved either way, so the next run continues from where it stopped. Pull requests
-from forks get no `GROQ_API_KEY` secret and skip the run.
+cache is saved either way, so the next run continues from where it stopped. An invalid or
+revoked key is a setup error: the report says the run did not finish, and the job fails.
+Pull requests from forks get no `GROQ_API_KEY` secret and skip the run.
+
+The runner has no GPU, so the embedding model runs on its CPU and the report's P50 latency
+(1.5 to 1.6 s in the first runs) is higher than the baseline's, measured locally on a GPU
+(1.18 s). Compare it with other CI runs, not with the baseline.
 
 `eval/ci.json` names the baseline results file and the corpus release. The corpus dump holds
 documents and chunks only and is made by hand:
