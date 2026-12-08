@@ -1,0 +1,171 @@
+name: Eval quick set
+
+# Runs the 20-question quick set against a restored copy of the local knowledge base and
+# writes a report to the job summary. It only reports: one run of 20 questions is too noisy
+# to block a merge (docs/specs/eval-ci.md).
+on:
+  pull_request:
+    paths:
+      - "app/**"
+      - "eval/**"
+      - "data/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/eval-quick.yml"
+  workflow_dispatch:
+
+# A newer push to the same branch or PR makes the running check obsolete.
+concurrency:
+  group: eval-quick-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  quick:
+    name: Quick set (report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: kbagent
+          POSTGRES_PASSWORD: kbagent
+          POSTGRES_DB: kbagent
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U kbagent -d kbagent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+psycopg://kbagent:kbagent@localhost:5432/kbagent
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      PYTHONUNBUFFERED: "1"
+      LOG: eval-ci.log
+
+    steps:
+      # Secrets are not given to pull requests from forks; without a key there is nothing to run.
+      - name: Check for the Groq key
+        id: key
+        run: |
+          if [ -z "$GROQ_API_KEY" ]; then
+            echo "Quick set skipped: the GROQ_API_KEY secret is not available to this run." >> "$GITHUB_STEP_SUMMARY"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.present == 'true'
+
+      - name: Install uv and Python 3.12
+        if: steps.key.outputs.present == 'true'
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      # --locked fails if uv.lock no longer matches pyproject.toml.
+      # On Linux, pyproject.toml pulls the CPU build of torch.
+      - name: Install dependencies
+        if: steps.key.outputs.present == 'true'
+        run: uv sync --locked
+
+      # BGE-M3 is about 2.3 GB; bump the key to download it again.
+      - name: Cache the embedding model
+        if: steps.key.outputs.present == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-bge-m3-v1
+
+      # Any mismatch here is a setup error, not a result, so it fails the job.
+      - name: Restore the corpus
+        if: steps.key.outputs.present == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PG: ${{ job.services.postgres.id }}
+        run: |
+          release=$(jq -r .corpus.release eval/ci.json)
+          asset=$(jq -r .corpus.asset eval/ci.json)
+          sha=$(jq -r .corpus.sha256 eval/ci.json)
+          documents=$(jq -r .corpus.documents eval/ci.json)
+          chunks=$(jq -r .corpus.chunks eval/ci.json)
+
+          gh release download "$release" --pattern "$asset" --dir "$RUNNER_TEMP" --repo "$GITHUB_REPOSITORY"
+          echo "$sha  $RUNNER_TEMP/$asset" | sha256sum --check -
+
+          uv run python -m scripts.init_db
+          docker cp "$RUNNER_TEMP/$asset" "$PG:/tmp/corpus.dump"
+          docker exec "$PG" pg_restore -U kbagent -d kbagent \
+            --data-only --no-owner --single-transaction --exit-on-error /tmp/corpus.dump
+
+          got_documents=$(docker exec "$PG" psql -U kbagent -d kbagent -tAc "SELECT count(*) FROM documents")
+          got_chunks=$(docker exec "$PG" psql -U kbagent -d kbagent -tAc "SELECT count(*) FROM chunks")
+          echo "restored $got_documents documents and $got_chunks chunks from $release"
+          if [ "$got_documents" != "$documents" ] || [ "$got_chunks" != "$chunks" ]; then
+            echo "::error::expected $documents documents and $chunks chunks (eval/ci.json)"
+            exit 1
+          fi
+
+      # Each run saves a new entry; restore picks the newest, so a stopped run continues.
+      - name: Restore the eval cache
+        if: steps.key.outputs.present == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: eval/.cache
+          key: eval-cache-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: eval-cache-
+
+      # Exit 75 means the run stopped early (daily limit, provider error); it is reported, not
+      # failed. Any other non-zero exit fails the job in the last step, after the report.
+      - name: Run the quick set
+        id: run
+        if: steps.key.outputs.present == 'true'
+        run: |
+          set +e
+          uv run python -m eval.run_eval --label ci --quick 2>&1 | tee "$LOG"
+          code=${PIPESTATUS[0]}
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          results=eval/results/missing-ci-quick.csv
+          if [ "$code" = 0 ]; then
+            results=$(ls -t eval/results/*-ci-quick.csv | head -n 1)
+          fi
+          echo "results=$results" >> "$GITHUB_OUTPUT"
+          echo "run_eval exited with $code"
+
+      - name: Save the eval cache
+        if: always() && steps.key.outputs.present == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: eval/.cache
+          key: eval-cache-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Report
+        if: always() && steps.key.outputs.present == 'true'
+        run: |
+          uv run python -m eval.ci_report --config eval/ci.json \
+            --results "${{ steps.run.outputs.results || 'eval/results/missing-ci-quick.csv' }}" \
+            --log "$LOG" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results and log
+        if: always() && steps.key.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-quick
+          path: |
+            eval/results/*-ci-quick.csv
+            ${{ env.LOG }}
+          if-no-files-found: ignore
+
+      - name: Fail if the run crashed
+        if: always() && steps.run.outcome == 'success' && steps.run.outputs.code != '0' && steps.run.outputs.code != '75'
+        run: |
+          echo "::error::eval.run_eval exited with ${{ steps.run.outputs.code }}"
+          exit 1

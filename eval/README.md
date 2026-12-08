@@ -643,6 +643,37 @@ were loaded again on 2026-12-07, locally and on Neon (after a fresh backup), and
 checked identical to r10's run for all 132 questions; the live site uses them without a
 redeploy.
 
+## Quick set in CI
+
+`.github/workflows/eval-quick.yml` runs the 20-question quick set on pull requests that change
+`app/`, `eval/`, `data/`, `pyproject.toml`, `uv.lock` or the workflow, and on manual runs
+(docs/specs/eval-ci.md). It restores a dump of the local knowledge base into a Postgres
+service container (Neon and the live site are never touched), runs
+`python -m eval.run_eval --label ci --quick`, and writes `python -m eval.ci_report` to the
+job summary: correct answers against the baseline's mean per run, questions broken and fixed,
+declines, expected source in context, P50 latency and a per-question table.
+
+The job only reports. One run of 20 questions against the baseline's three is too noisy to
+block a merge; rounds are still decided by three full runs against targets fixed in a spec.
+A run stopped by the daily limit exits 75 and the report says it did not finish; the eval
+cache is saved either way, so the next run continues from where it stopped. Pull requests
+from forks get no `GROQ_API_KEY` secret and skip the run.
+
+`eval/ci.json` names the baseline results file and the corpus release. The corpus dump holds
+documents and chunks only and is made by hand:
+
+```
+docker exec kb-postgres pg_dump -U kbagent -d kbagent --format=custom --data-only --table=documents --table=chunks -f /tmp/corpus.dump
+docker cp kb-postgres:/tmp/corpus.dump corpus.dump
+sha256sum corpus.dump
+```
+
+Create a release in the GitHub web UI (tag `corpus-YYYY-MM-DD`), upload `corpus.dump` as its
+asset, then put the tag, the sha256 and the document and chunk counts into `eval/ci.json`.
+The job checks the sha256 and both counts and fails on any mismatch. When the knowledge base
+changes and a round is accepted, a new dump and a new baseline are made in the same pull
+request, so the baseline was always measured on the knowledge base in the dump.
+
 ## Remaining errors
 
 Round r3 misses 17 of 100 `answer` and `resist` questions and gives one answer it should
@@ -674,5 +705,5 @@ analysis:
    them back with a guard the answer prompt enforces, measured with several runs.
 3. **A narrower prompt round**: wrapping the question as data, alone, for the injection
    gain r4 showed.
-4. **The quick set in CI**, once a Groq key can be kept as a repository secret within the
-   free daily quota.
+4. **The quick set in CI**: added as a report-only job (see "Quick set in CI"); it needs the
+   `GROQ_API_KEY` secret and the corpus release before its first run.

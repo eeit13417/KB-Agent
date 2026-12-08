@@ -1,0 +1,10 @@
+{
+  "baseline": "eval/results/2026-12-06-r10-whd-fact-sheets-2-reviewed.csv",
+  "corpus": {
+    "release": "corpus-2026-12-08",
+    "asset": "corpus.dump",
+    "sha256": "<sha256 of the uploaded file>",
+    "documents": 508,
+    "chunks": 31478
+  }
+}

@@ -95,6 +95,10 @@ class StopRun(Exception):
     """The run cannot go on today (daily token limit, or the API keeps refusing)."""
 
 
+# Exit code of a run stopped by StopRun (EX_TEMPFAIL), so CI can tell it from a crash (1).
+EXIT_STOPPED = 75
+
+
 def cache_key(payload: dict, run: int = 1) -> str:
     """Run 1 keeps the key used before runs existed, so earlier rounds' answers serve as run 1."""
     keyed = payload if run == 1 else {"payload": payload, "run": run}
@@ -350,7 +354,7 @@ def main() -> None:
         print(f"\nStopped at {len(results)} of {len(rows) * args.runs}.\n{stopped}\n"
               "Answers and verdicts so far are cached; run the same command again to continue "
               "(tomorrow, if the daily limit was reached).")
-        sys.exit(1)
+        sys.exit(EXIT_STOPPED)
     report(args, results)
 
 
