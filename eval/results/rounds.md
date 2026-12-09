@@ -22,3 +22,4 @@
 | 2026-12-06 | r10-whd-fact-sheets-2 (3 runs) | 396 | 71% | 86% | 88% | 6% | 1.2 | 2.4 | $0.00076 | 0 |
 | 2026-12-07 | r9-multi-turn-reviewed (3 runs; reference review) | 396 | 72% | 85% | 86% | 6% | 1.2 | 2.5 | $0.00076 | 0 |
 | 2026-12-07 | r10b, r10-whd-fact-sheets-2-reviewed (3 runs; reference review) | 396 | 71% | 87% | 88% | 6% | 1.2 | 2.4 | $0.00076 | 0 |
+| 2026-12-10 | r11-question-as-data (3 runs) | 396 | 71% | 87% | 88% | 2% | 1.1 | 2.3 | $0.00077 | 0 |
