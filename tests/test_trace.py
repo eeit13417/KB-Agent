@@ -47,10 +47,16 @@ def make_trace(**overrides) -> ChatTrace:
 # AC-1
 
 
+def _fixed_prompt_text(system_prompt: str) -> str:
+    # AC-1 as amended by docs/specs/question-as-data.md (AC-6): the system prompt and the two
+    # fixed texts around the question, joined with newlines.
+    return "\n".join([system_prompt, generator.QUESTION_INTRO, generator.ANSWER_REMINDER])
+
+
 def test_prompt_version_is_sha256_prefix_of_system_prompt():
-    """AC-1: prompt_version is the first 12 lowercase hex chars of SHA-256(SYSTEM_PROMPT)."""
+    """AC-1 (amended by question-as-data AC-6): first 12 hex chars of SHA-256 of the prompt's fixed text."""
     version = prompt_version()
-    expected = hashlib.sha256(generator.SYSTEM_PROMPT.encode()).hexdigest()[:12]
+    expected = hashlib.sha256(_fixed_prompt_text(generator.SYSTEM_PROMPT).encode()).hexdigest()[:12]
     assert version == expected
     assert re.fullmatch(r"[0-9a-f]{12}", version)
 
@@ -64,7 +70,7 @@ def test_prompt_version_changes_with_system_prompt(monkeypatch):
     monkeypatch.setattr(trace_module, "SYSTEM_PROMPT", new_prompt, raising=False)
     after = prompt_version()
     assert after != before
-    assert after == hashlib.sha256(new_prompt.encode()).hexdigest()[:12]
+    assert after == hashlib.sha256(_fixed_prompt_text(new_prompt).encode()).hexdigest()[:12]
 
 
 # AC-2
