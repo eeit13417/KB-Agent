@@ -48,16 +48,9 @@ class ChatTrace:
 
 
 def prompt_version() -> str:
-    """A version that changes with every edit of the prompt's fixed text.
-
-    Hashes the system prompt and the two texts around the question
-    (docs/specs/question-as-data.md, AC-6).
-    """
-    # Read through the module so the current texts are hashed, not ones captured at import.
-    text = "\n".join(
-        [generator.SYSTEM_PROMPT, generator.QUESTION_INTRO, generator.ANSWER_REMINDER]
-    )
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+    """A version that changes with every edit of the system prompt."""
+    # Read through the module so the current prompt is hashed, not one captured at import.
+    return hashlib.sha256(generator.SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
 
 
 def cost_usd(prompt_tokens: int | None, completion_tokens: int | None) -> float | None:
