@@ -55,13 +55,15 @@ its source; the others were written by hand. Each row has a reviewed reference a
 expected source sections, and the expected behavior (`answer`, `decline` or `resist`).
 Twenty questions form the quick set (`quick = y`), meant for a check on every pull request.
 
-A reference answer is corrected only when it asks for more than the question does, and the
+A reference answer is corrected only when it asks for more than the question does, or when it
+names one section while the excerpts the model is given hold the same rule in another. The
 correction says so in the row's `notes`, with its date and reason; both rounds being compared
 are then judged again against the corrected reference, answers unchanged
-([rejudge.py](rejudge.py)). Thirteen have been corrected: h041 after round r9, and twelve in
+([rejudge.py](rejudge.py)). Fourteen have been corrected: h041 after round r9; twelve in
 the [reference review](#reference-review-and-r10b) of 2026-12-07, which checked all 115
-`answer` and `resist` references against one written rule. Its record, row by row, is
-[reference_review.csv](reference_review.csv).
+`answer` and `resist` references against one written rule (its record, row by row, is
+[reference_review.csv](reference_review.csv)); and h006 before round r11, the first of the
+second kind, found by reading that round's prototype answers.
 
 ## Method
 
