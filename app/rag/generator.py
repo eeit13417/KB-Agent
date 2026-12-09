@@ -36,13 +36,18 @@ ANSWER_REMINDER = (
 )
 
 
-
 def build_messages(question: str, chunks: list[RetrievedChunk]) -> list[dict[str, str]]:
     context = "\n\n".join(f"[{c.citation}]\n{c.content}" for c in chunks)
+    # The question goes in verbatim between the markers; nothing inside it is escaped.
+    user = (
+        f"Excerpts:\n{context}"
+        f"\n\n{QUESTION_INTRO}\n"
+        f"<<<\n{question}\n>>>\n\n"
+        f"{ANSWER_REMINDER}"
+    )
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Excerpts:\n{context}\n\nQuestion: {question}"},
-
+        {"role": "user", "content": user},
     ]
 
 
