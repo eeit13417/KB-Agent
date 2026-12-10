@@ -41,4 +41,11 @@ class Tool:
     terminal: bool = False
 
     def schema(self) -> dict:
-        raise NotImplementedError
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.args_model.model_json_schema(),
+            },
+        }
