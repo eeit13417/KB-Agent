@@ -1,0 +1,251 @@
+"""A hand-written agent loop: model calls, tool calls, limits and provider fallback.
+
+Spec: docs/specs/agent-loop.md
+"""
+
+import json
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import pydantic
+
+from app.agent.tools import AgentContext, Tool, ToolError
+
+
+@dataclass(frozen=True)
+class Limits:
+    max_steps: int = 5  # model calls per request
+    max_cost_usd: float = 0.01  # summed over model calls
+    timeout_s: float = 30.0  # wall clock, checked before each model call
+    max_invalid_calls: int = 2  # rejected tool calls tolerated; one more stops the loop
+
+
+@dataclass(frozen=True)
+class Provider:
+    client: Any  # has .chat.completions.create(**kwargs)
+    model: str
+    input_per_million: float
+    output_per_million: float
+
+
+@dataclass(frozen=True)
+class Step:
+    kind: str  # "model" or "tool"
+    name: str  # the provider's model, or the tool name as the model gave it
+    outcome: str
+    seconds: float
+    arguments: dict | None = None  # tool steps: parsed arguments, when they parsed
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class AgentResult:
+    answer: str
+    stop_reason: str
+    steps: list[Step]
+    cost_usd: float
+
+
+STOPPED_ANSWER = "I couldn't finish this request. Please try again, or ask to talk to a person."
+
+
+def run_agent(
+    messages: list[dict],
+    tools: list[Tool],
+    providers: list[Provider],
+    context: AgentContext,
+    limits: Limits = Limits(),
+    clock: Callable[[], float] = time.monotonic,
+) -> AgentResult:
+    start = clock()
+    conversation = list(messages)  # a new list: appending never touches the caller's
+    schemas = [t.schema() for t in tools]
+    tools_by_name = {t.name: t for t in tools}
+    steps: list[Step] = []
+    cost = 0.0
+    model_calls = 0
+    rejected = 0
+
+    def stopped(reason: str) -> AgentResult:
+        return AgentResult(answer=STOPPED_ANSWER, stop_reason=reason, steps=steps, cost_usd=cost)
+
+    while True:
+        if clock() - start >= limits.timeout_s:
+            return stopped("timeout")
+        if cost >= limits.max_cost_usd:
+            return stopped("max_cost")
+        if model_calls >= limits.max_steps:
+            return stopped("max_steps")
+
+        # One turn is one model call, however many providers it takes (docs/specs/agent-loop.md,
+        # amendment 1): failover never spends steps or runs past max_steps.
+        model_calls += 1
+        response = None
+        for provider in providers:
+            began = clock()
+            try:
+                response = provider.client.chat.completions.create(
+                    model=provider.model,
+                    messages=conversation,
+                    tools=schemas,
+                    tool_choice="auto",
+                    temperature=0,
+                )
+            except Exception as exc:
+                steps.append(
+                    Step(
+                        kind="model",
+                        name=provider.model,
+                        outcome="provider_error",
+                        seconds=clock() - began,
+                        detail=type(exc).__name__,
+                    )
+                )
+                continue
+            steps.append(
+                Step(kind="model", name=provider.model, outcome="ok", seconds=clock() - began)
+            )
+            cost += _call_cost(response, provider)
+            break
+        if response is None:
+            return stopped("provider_error")
+
+        message = response.choices[0].message
+        tool_calls = message.tool_calls or []
+        if not tool_calls:
+            answer = (message.content or "").strip()
+            return AgentResult(answer=answer, stop_reason="answer", steps=steps, cost_usd=cost)
+
+        conversation.append(
+            {
+                "role": "assistant",
+                "content": message.content or "",
+                "tool_calls": [
+                    {
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.function.name,
+                            "arguments": call.function.arguments,
+                        },
+                    }
+                    for call in tool_calls
+                ],
+            }
+        )
+
+        for call in tool_calls:
+            began = clock()
+            outcome = _run_tool_call(call, tools_by_name, context)
+            conversation.append(
+                {"role": "tool", "tool_call_id": call.id, "content": outcome.content}
+            )
+            steps.append(
+                Step(
+                    kind="tool",
+                    name=call.function.name,
+                    outcome=outcome.outcome,
+                    seconds=clock() - began,
+                    arguments=outcome.arguments,
+                    detail=outcome.detail,
+                )
+            )
+            if outcome.terminal:
+                return AgentResult(
+                    answer=outcome.content, stop_reason="terminal_tool", steps=steps, cost_usd=cost
+                )
+            if outcome.rejected:
+                rejected += 1
+                if rejected > limits.max_invalid_calls:
+                    return stopped("invalid_calls")
+
+
+def _call_cost(response: Any, provider: Provider) -> float:
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return 0.0
+    return (
+        usage.prompt_tokens * provider.input_per_million / 1e6
+        + usage.completion_tokens * provider.output_per_million / 1e6
+    )
+
+
+@dataclass(frozen=True)
+class _CallOutcome:
+    content: str
+    outcome: str
+    arguments: dict | None = None
+    detail: str = ""
+    rejected: bool = False
+    terminal: bool = False
+
+
+def _error(kind: str, message: str) -> str:
+    return json.dumps({"error": kind, "message": message})
+
+
+def _run_tool_call(
+    call: Any, tools_by_name: dict[str, Tool], context: AgentContext
+) -> _CallOutcome:
+    """Handle one tool call; never raises."""
+    name = call.function.name
+    raw = call.function.arguments
+
+    try:
+        parsed = json.loads(raw)
+        json_ok = True
+    except (TypeError, ValueError):
+        parsed = None
+        json_ok = False
+    arguments = parsed if isinstance(parsed, dict) else None
+
+    tool = tools_by_name.get(name)
+    if tool is None:
+        return _CallOutcome(
+            content=_error("unknown_tool", f"No tool named {name}."),
+            outcome="unknown_tool",
+            arguments=arguments,
+            rejected=True,
+        )
+
+    if not json_ok:
+        return _CallOutcome(
+            content=_error("invalid_arguments", "The arguments are not valid JSON."),
+            outcome="invalid_arguments",
+            rejected=True,
+        )
+    try:
+        args = tool.args_model.model_validate(parsed)
+    except pydantic.ValidationError as exc:
+        return _CallOutcome(
+            content=_error("invalid_arguments", _describe_validation_error(exc)),
+            outcome="invalid_arguments",
+            arguments=arguments,
+            rejected=True,
+        )
+
+    try:
+        result = tool.handler(args, context)
+    except ToolError as exc:
+        return _CallOutcome(
+            content=_error(exc.kind, str(exc)), outcome=exc.kind, arguments=arguments
+        )
+    except Exception as exc:
+        return _CallOutcome(
+            content=_error("error", "The tool failed."),
+            outcome="error",
+            arguments=arguments,
+            detail=type(exc).__name__,
+        )
+    return _CallOutcome(content=result, outcome="ok", arguments=arguments, terminal=tool.terminal)
+
+
+def _describe_validation_error(exc: pydantic.ValidationError) -> str:
+    """One clause per failing field, e.g. `text: String should have at least 1 character`."""
+    parts = []
+    for error in exc.errors():
+        field = ".".join(str(part) for part in error["loc"]) or "(arguments)"
+        parts.append(f"{field}: {error['msg']}")
+    return "Invalid arguments: " + "; ".join(parts) + "."
