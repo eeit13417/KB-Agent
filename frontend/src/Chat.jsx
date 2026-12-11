@@ -18,7 +18,8 @@ function uniqueSources(citations) {
   });
 }
 
-export default function Chat({ token, onLogout }) {
+// onAdmin: opens the admin page; null for users who are not admins.
+export default function Chat({ token, onLogout, onAdmin }) {
   const [messages, setMessages] = useState([]);
   const [citations, setCitations] = useState([]);
   const [input, setInput] = useState("");
@@ -80,6 +81,7 @@ export default function Chat({ token, onLogout }) {
       <header className="topbar">
         <span className="brand">US Labor Law Assistant</span>
         <div className="topbar-actions">
+          {onAdmin && <button className="link" onClick={onAdmin}>Admin</button>}
           <button className="link" onClick={newConversation} disabled={busy}>New conversation</button>
           <button className="link" onClick={onLogout}>Log out</button>
         </div>

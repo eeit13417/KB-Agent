@@ -60,3 +60,33 @@ export async function streamChat(token, question, previousQuestions, { onQuery, 
     }
   }
 }
+
+// Thrown when the server answers 401, so the caller can log the user out.
+export class AuthError extends Error {}
+
+async function authorized(token, path, options = {}) {
+  const res = await fetch(`${BASE}${path}`, {
+    ...options,
+    headers: { ...options.headers, Authorization: `Bearer ${token}` },
+  });
+  if (res.status === 401) throw new AuthError("Your session has expired. Please log in again.");
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.detail ?? "Server error.");
+  }
+  return res.json();
+}
+
+// { email, is_admin } for the signed-in user.
+export function getMe(token) {
+  return authorized(token, "/me");
+}
+
+// kind: "handoffs" or "tickets". Open items, newest first.
+export function listOpen(token, kind) {
+  return authorized(token, `/admin/${kind}?status=open`);
+}
+
+export function closeItem(token, kind, id) {
+  return authorized(token, `/admin/${kind}/${id}/close`, { method: "POST" });
+}

@@ -10,8 +10,18 @@ import pydantic
 from pydantic import Field
 from sqlalchemy.orm import Session
 
-from app.agent.tools import Tool
-from app.models import Handoff, Ticket
+from app.agent.tools import AgentContext, Tool, ToolPermissionDenied
+from app.models import OPEN, Handoff, Ticket
+
+TICKET_DESCRIPTION = (
+    "Record a complaint or a request for follow-up for the support team, "
+    "with a category and a short summary of the user's problem."
+)
+HANDOFF_DESCRIPTION = (
+    "Pass the conversation to a person on the support team, when the user asks for one "
+    "or the request is outside what this assistant can do."
+)
+LAST_MESSAGE_LIMIT = 500
 
 
 class TicketArgs(pydantic.BaseModel):
@@ -24,16 +34,54 @@ class HandoffArgs(pydantic.BaseModel):
 
 
 def create_ticket(session: Session, user_id: int, category: str, summary: str) -> Ticket:
-    raise NotImplementedError
+    ticket = Ticket(user_id=user_id, category=category, summary=summary, status=OPEN)
+    session.add(ticket)
+    session.commit()
+    return ticket
 
 
 def create_handoff(session: Session, user_id: int, reason: str, last_message: str) -> Handoff:
-    raise NotImplementedError
+    handoff = Handoff(
+        user_id=user_id,
+        reason=reason,
+        last_message=last_message[:LAST_MESSAGE_LIMIT],
+        status=OPEN,
+    )
+    session.add(handoff)
+    session.commit()
+    return handoff
 
 
 def ticket_tool(session_factory: Callable[[], Session]) -> Tool:
-    raise NotImplementedError
+    def handler(args: TicketArgs, context: AgentContext) -> str:
+        if context.user_id is None:
+            raise ToolPermissionDenied("Creating a ticket needs a signed-in user.")
+        with session_factory() as session:
+            ticket = create_ticket(session, context.user_id, args.category, args.summary)
+            return (
+                f"Ticket #{ticket.id} created ({ticket.category}). "
+                "The support team will follow up by email."
+            )
+
+    return Tool(
+        name="create_ticket",
+        description=TICKET_DESCRIPTION,
+        args_model=TicketArgs,
+        handler=handler,
+    )
 
 
 def handoff_tool(session_factory: Callable[[], Session]) -> Tool:
-    raise NotImplementedError
+    def handler(args: HandoffArgs, context: AgentContext) -> str:
+        if context.user_id is None:
+            raise ToolPermissionDenied("Handing off needs a signed-in user.")
+        with session_factory() as session:
+            handoff = create_handoff(session, context.user_id, args.reason, context.last_user_message)
+            return f"Handoff #{handoff.id} created. A person from the support team will reply by email."
+
+    return Tool(
+        name="handoff_to_human",
+        description=HANDOFF_DESCRIPTION,
+        args_model=HandoffArgs,
+        handler=handler,
+    )
