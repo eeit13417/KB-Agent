@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     # Trace of /chat requests (docs/specs/chat-trace.md)
     trace_file: str = ""  # also append traces to this JSONL file when set (local use)
     trace_questions: bool = False  # keep question text in traces (off in production)
+
+    # Signed-in users with these emails see the admin page (docs/specs/agent-actions.md)
+    admin_emails: str = ""  # comma-separated
+
     # Groq Developer tier prices for the answer model, USD per million tokens
     input_per_million: float = 0.15
     output_per_million: float = 0.60

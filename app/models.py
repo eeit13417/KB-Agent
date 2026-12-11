@@ -72,3 +72,34 @@ class Chunk(Base):
     embedding: Mapped[list[float]] = mapped_column(Vector(settings.embedding_dim))
 
     document: Mapped[Document] = relationship(back_populates="chunks")
+
+
+# Agent actions (docs/specs/agent-actions.md)
+TICKET_CATEGORIES = ("wages", "overtime", "leave", "safety", "other")
+OPEN, CLOSED = "open", "closed"
+
+
+class Ticket(Base):
+    """A complaint or follow-up request recorded by the agent's create_ticket tool."""
+
+    __tablename__ = "tickets"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    category: Mapped[str] = mapped_column(String(20))
+    summary: Mapped[str] = mapped_column(String(500))
+    status: Mapped[str] = mapped_column(String(10), default=OPEN, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Handoff(Base):
+    """A conversation passed to a person by the agent's handoff_to_human tool."""
+
+    __tablename__ = "handoffs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    reason: Mapped[str] = mapped_column(String(300))
+    last_message: Mapped[str] = mapped_column(String(500))
+    status: Mapped[str] = mapped_column(String(10), default=OPEN, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

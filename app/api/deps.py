@@ -31,3 +31,11 @@ def get_current_user(
             {"WWW-Authenticate": "Bearer"},
         )
     return user
+
+def is_admin(email: str) -> bool:
+    """Whether the email is listed in ADMIN_EMAILS (docs/specs/agent-actions.md)."""
+    raise NotImplementedError
+
+
+def get_admin_user(user: User = Depends(get_current_user)) -> User:
+    raise NotImplementedError
