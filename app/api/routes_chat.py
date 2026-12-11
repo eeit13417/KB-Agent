@@ -13,6 +13,7 @@ from app.api.deps import get_db, get_current_user
 from app.api.streaming import ClosingStreamingResponse
 from app.config import settings
 from app.limits import LimitExceeded, admit, settle
+from app.agent.router import Route, build_tools, default_providers, route_message  # noqa: F401  (used from docs/specs/agent-chat.md)
 from app.rag.condense import standalone_question
 from app.rag.generator import NO_ANSWER, AnswerStats, stream_answer
 from app.rag.ranking import about_rulemaking
