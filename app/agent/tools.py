@@ -30,6 +30,7 @@ class ToolPermissionDenied(ToolError):
 @dataclass(frozen=True)
 class AgentContext:
     user_id: int | None = None
+    last_user_message: str = ""
 
 
 @dataclass(frozen=True)
