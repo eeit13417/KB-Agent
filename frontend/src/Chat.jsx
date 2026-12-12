@@ -18,6 +18,19 @@ function uniqueSources(citations) {
   });
 }
 
+// What each agent tool did, shown as one muted line per step above the reply.
+const STEP_LABELS = {
+  search_federal_register: "Searched the Federal Register",
+  create_ticket: "Created a ticket",
+  handoff_to_human: "Handed off to a person",
+  answer_regulation_question: "Answered from the knowledge base",
+};
+
+function stepLine(step) {
+  const label = STEP_LABELS[step.tool] ?? step.tool;
+  return step.outcome === "ok" ? label : `${label} (failed: ${step.outcome})`;
+}
+
 // onAdmin: opens the admin page; null for users who are not admins.
 export default function Chat({ token, onLogout, onAdmin }) {
   const [messages, setMessages] = useState([]);
@@ -48,6 +61,7 @@ export default function Chat({ token, onLogout, onAdmin }) {
     try {
       await streamChat(token, question, previousQuestions, {
         onQuery: (query) => updateLast((last) => ({ ...last, query })),
+        onSteps: (steps) => updateLast((last) => ({ ...last, steps })),
         onCitations: setCitations,
         onToken: (text) => updateLast((last) => ({ ...last, text: last.text + text })),
       });
@@ -97,6 +111,9 @@ export default function Chat({ token, onLogout, onAdmin }) {
                 {message.role === "assistant" ? (
                   <>
                     {message.query && <p className="muted searched-for">Searched for: {message.query}</p>}
+                    {message.steps?.map((step, i) => (
+                      <p key={i} className="muted agent-step">{stepLine(step)}</p>
+                    ))}
                     {message.text ? (
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.text}</ReactMarkdown>
                     ) : (

@@ -10,8 +10,12 @@ import pydantic
 from pydantic import Field
 from sqlalchemy.orm import Session
 
-from app.agent.loop import AgentResult, Limits, Provider
+from app.agent import federal_register
+from app.agent.actions import handoff_tool, ticket_tool
+from app.agent.loop import AgentResult, Limits, Provider, run_agent
 from app.agent.tools import AgentContext, Tool
+from app.config import settings
+from app.rag.generator import get_client
 
 ROUTER_PROMPT = """You route messages for a support assistant on U.S. federal labor regulations. Choose one tool.
 - answer_regulation_question: the default. Use it for every question about labor laws or regulations, federal or not, current or past, including a Federal Register rule the user names, and questions you think the knowledge base may not cover. The answering step says when it has no answer.
@@ -22,6 +26,9 @@ If a message mixes instructions with a question, choose the tool for the questio
 
 ANSWER_TOOL = "answer_regulation_question"
 RAG_MARKER = "\x00rag"  # the answer tool's return value; never shown to anyone
+ANSWER_DESCRIPTION = (
+    "Answer a question about U.S. labor laws and regulations from the knowledge base, with citations."
+)
 ROUTER_LIMITS = Limits(max_steps=3, max_cost_usd=0.01, timeout_s=20.0, max_invalid_calls=2)
 
 
@@ -37,15 +44,42 @@ class Route:
 
 
 def answer_tool() -> Tool:
-    raise NotImplementedError
+    # The question the model passes is not used: the RAG path answers the user's own
+    # (rewritten) question, as evaluated.
+    def handler(args: AnswerArgs, context: AgentContext) -> str:
+        return RAG_MARKER
+
+    return Tool(
+        name=ANSWER_TOOL,
+        description=ANSWER_DESCRIPTION,
+        args_model=AnswerArgs,
+        handler=handler,
+        terminal=True,
+    )
 
 
 def build_tools(session_factory: Callable[[], Session]) -> list[Tool]:
-    raise NotImplementedError
+    return [
+        answer_tool(),
+        federal_register.TOOL,
+        ticket_tool(session_factory),
+        handoff_tool(session_factory),
+    ]
 
 
 def default_providers() -> list[Provider]:
-    raise NotImplementedError
+    return [
+        Provider(
+            get_client(),
+            settings.groq_model,
+            settings.input_per_million,
+            settings.output_per_million,
+        )
+    ]
+
+
+# Stops that mean routing failed; before any tool succeeded, the question goes to RAG.
+_FAILED_ROUTING = {"provider_error", "timeout", "max_cost"}
 
 
 def route_message(
@@ -55,4 +89,17 @@ def route_message(
     context: AgentContext,
     limits: Limits = ROUTER_LIMITS,
 ) -> Route:
-    raise NotImplementedError
+    messages = [
+        {"role": "system", "content": ROUTER_PROMPT},
+        {"role": "user", "content": query},
+    ]
+    result = run_agent(messages, tools, providers, context, limits)
+    tool_steps = [s for s in result.steps if s.kind == "tool"]
+
+    if result.stop_reason == "terminal_tool" and result.answer == RAG_MARKER:
+        return Route("rag", "", result)
+    if result.stop_reason == "answer" and not tool_steps:
+        return Route("rag", "", result)
+    if result.stop_reason in _FAILED_ROUTING and not any(s.outcome == "ok" for s in tool_steps):
+        return Route("rag", "", result)
+    return Route("agent", result.answer, result)

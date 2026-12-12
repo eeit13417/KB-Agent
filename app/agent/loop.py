@@ -88,7 +88,7 @@ def run_agent(
             try:
                 response = provider.client.chat.completions.create(
                     model=provider.model,
-                    messages=conversation,
+                    messages=list(conversation),  # a snapshot: the loop keeps appending
                     tools=schemas,
                     tool_choice="auto",
                     temperature=0,
