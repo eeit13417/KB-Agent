@@ -24,7 +24,8 @@ export async function register(email, password) {
 
 // previousQuestions: the user's earlier questions in this conversation, oldest first.
 // The server rewrites a follow-up to stand alone and reports it in a "query" event.
-export async function streamChat(token, question, previousQuestions, { onQuery, onCitations, onToken }) {
+// When the agent acts instead of answering, a "steps" event lists its tool calls.
+export async function streamChat(token, question, previousQuestions, { onQuery, onSteps, onCitations, onToken }) {
   const res = await fetch(`${BASE}/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
@@ -53,6 +54,7 @@ export async function streamChat(token, question, previousQuestions, { onQuery, 
       if (!part.startsWith("data: ")) continue;
       const event = JSON.parse(part.slice(6));
       if (event.type === "query") onQuery?.(event.question);
+      if (event.type === "steps") onSteps?.(event.items);
       if (event.type === "citations") onCitations(event.items);
       if (event.type === "token") onToken(event.text);
       // The server failed mid-answer; Chat.jsx shows this message as an error bubble.

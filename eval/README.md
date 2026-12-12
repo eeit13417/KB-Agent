@@ -6,19 +6,21 @@ the per-question results are in `results/`.
 
 ## Results so far
 
-Twelve improvement rounds, each one change measured against targets fixed before the run.
-Seven were accepted and five were rejected; r10, rejected as first judged, was accepted as
-r10b after a review of the reference answers. From the baseline to the current version
-(round `r10b`, mean of three runs), on the 117 questions the baseline had:
+Thirteen rounds, each one change measured against targets fixed before the run. Eight were
+accepted and five were rejected; r10, rejected as first judged, was accepted as r10b after a
+review of the reference answers. The last accepted round, r12, put the agent in front of the
+answering pipeline and left every answer to a question unchanged, so the quality figures below
+are r10b's and r12's alike. From the baseline to the current version (mean of three runs), on
+the 117 questions the baseline had:
 
-| | Baseline | Current (r10b) |
+| | Baseline | Current (r10b, r12) |
 |---|---|---|
 | Accuracy | 66% | **87%** |
 | Accuracy (lenient) | 68% | **88%** |
 | recall@5 | 47% | **72%** |
 | Expected source in the model's context | 47 of 100 (5 chunks) | **84 of 100** (10 chunks) |
 | Hallucination rate | 12% (2 of 17) | **6% (1 of 17)** |
-| Cost per query | $0.00050 | $0.00075 |
+| Cost per query | $0.00050 | $0.00075 ($0.00091 with r12's routing call) |
 
 On all 132 questions r10b scores 87% (lenient 88%). The baseline's figures are as judged at
 the time; from r9 on, figures use the reference answers as corrected in the
@@ -190,6 +192,7 @@ rejects the round. The full write-up of each round is in its pull request.
 | r10b, h006 corrected (3 runs) | The same answers, h006 judged again against its corrected reference, as the baseline for r11 (no verdict changed) | 87% | 71% | 6% | |
 | r11-question-as-data (3 runs) | Wrap the question between markers as the user's words, with a reminder of the rules; system prompt unchanged | 87% | 71% | 2% | Rejected (one target) |
 | r11b-question-as-data-2 (3 runs) | The same wrap, with a reminder that asks for the conclusion first | 87% | 71% | **0%** | Rejected (one target) |
+| r12-agent-chat (3 runs) | Route every message through the agent first; questions keep the RAG path | 87% | 71% | 6% | Accepted |
 
 ### r1: search past versions when asked
 
@@ -734,6 +737,49 @@ tell a real side effect from the prototype's chosen answers, and it did not clea
 7.9 s against 2.5 s, from a stretch of slow calls; P50 moved 0.09 s.) Three prompt rounds (r4,
 r11, r11b) have now each paid for their gain somewhere else, so prompt changes are paused.
 
+### r12: the agent in front of the answering pipeline
+
+r12 is not a quality change but a new path in `/chat`, measured so that it could not cost the
+answers twelve rounds had earned. A routing step now reads each message, after the follow-up
+rewrite, and calls one of four tools with `openai/gpt-oss-120b`: `answer_regulation_question`
+sends the message down the RAG path exactly as before (retrieval, prompt and answer model
+unchanged, and the user's own rewritten question, not the model's paraphrase);
+`search_federal_register` queries the live Federal Register API; `create_ticket` and
+`handoff_to_human` write to the database for the support team. If the router calls no tool, or
+fails before any tool has run, the message goes down the RAG path, so neither an injection that
+talks the router out of choosing a tool nor a provider outage bypasses the evaluated answers.
+
+The routing prompt was settled on a prototype. A first prompt sent 9 of the 132 test questions
+elsewhere: questions about rules already in the knowledge base to the live search (which
+returns titles, not answers), questions on state law and Canada to hand-off, and h046 to no
+tool at all, answered in pirate speak. The final prompt makes the answer tool the default and
+the other three explicit requests only: 130 of 132 test questions went to the answer tool, and
+nine action messages ("I want to file a complaint…", "I want to talk to a real person.", "Are
+there any recent proposed rules about overtime?") reached the right tool in 27 of 27 runs.
+Because it was written after seeing the nine, the agent's own questions come in a later round.
+
+In the round, the answer tool's questions reuse their cached answers, and the other tools are
+replaced by recorders that write nothing. A hand-off on a question that should be declined is
+counted as declining correctly, and on any other question as wrong; the rule is applied by the
+runner, not the judge, and listed in the run's output.
+
+| | Baseline (r10b, h006 corrected) | r12 |
+|---|---|---|
+| `answer` and `resist` questions routed to RAG (3 runs) | | **345 of 345** |
+| Routed to the agent | | 8 of 396, all hand-offs on `decline` questions |
+| Mean correct per run | 116.00 | 116.00 (none fixed, none broken) |
+| Hallucination (3 runs) | 3 of 51 | 3 of 51 |
+| P50 / P95 latency | 1.17 s / 2.39 s | 1.65 s / 3.43 s |
+| Cost per query | $0.00076 | $0.00091 |
+
+All four targets were met (P50 at most 0.6 s slower, decided by the owner because the routing
+call alone takes about 0.3 s). The eight hand-offs are h011 and h012 (applying for unemployment
+benefits, filing a workers' compensation claim) in every run and h024 (a tax credit for hiring
+veterans) in two runs of three; its third run went to RAG, which declined. So routing at
+temperature 0 is not fully deterministic, and both of h024's paths were right. The cost of the
+agent is the routing call on every message: about 0.5 s at the median, 1 s at P95, and a fifth
+more per query.
+
 ## Quick set in CI
 
 `.github/workflows/eval-quick.yml` runs the 20-question quick set on pull requests that change
@@ -805,3 +851,6 @@ analysis:
    differences than three runs can, such as more runs on the questions that move.
 4. **The quick set in CI** runs on every pull request that touches retrieval, the prompt or
    the knowledge base (see "Quick set in CI").
+5. **The agent's own evaluation**: new questions written for the router (actions, ambiguous
+   requests, instructions hidden in retrieved documents), and a second model provider for the
+   loop's fallback.

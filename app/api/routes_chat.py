@@ -13,6 +13,9 @@ from app.api.deps import get_db, get_current_user
 from app.api.streaming import ClosingStreamingResponse
 from app.config import settings
 from app.limits import LimitExceeded, admit, settle
+from app.agent.router import Route, build_tools, default_providers, route_message
+from app.agent.tools import AgentContext
+from app.db import SessionLocal
 from app.rag.condense import standalone_question
 from app.rag.generator import NO_ANSWER, AnswerStats, stream_answer
 from app.rag.ranking import about_rulemaking
@@ -49,6 +52,14 @@ def _ms(seconds: float) -> int:
     return round(seconds * 1000)
 
 
+def _agent_steps(route: Route) -> list[dict]:
+    # No arguments, so no question text in the trace.
+    return [
+        {"kind": s.kind, "name": s.name, "outcome": s.outcome, "ms": _ms(s.seconds)}
+        for s in route.result.steps
+    ]
+
+
 def _utc_timestamp(at: datetime) -> str:
     # ISO 8601 with milliseconds and Z, for example 2026-11-27T08:15:02.123Z
     return at.strftime("%Y-%m-%dT%H:%M:%S.") + f"{at.microsecond // 1000:03d}Z"
@@ -80,6 +91,36 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
     query = standalone_question(question, previous)
     rewrite_ms = _ms(time.perf_counter() - rewrite_started) if previous else None
     rewritten = query != question
+
+    # Routing (docs/specs/agent-chat.md): questions take the RAG path below, requests to act
+    # are handled by the agent with its tools.
+    route_started = time.perf_counter()
+    route = route_message(
+        query,
+        build_tools(SessionLocal),
+        default_providers(),
+        AgentContext(user_id=user_id, last_user_message=question),
+    )
+    route_ms = _ms(time.perf_counter() - route_started)
+    routing_cost = route.result.cost_usd
+    agent_steps = _agent_steps(route)
+
+    if route.kind == "agent":
+        return _agent_response(
+            route=route,
+            route_ms=route_ms,
+            agent_steps=agent_steps,
+            request_id=request_id,
+            record_id=record_id,
+            arrived=arrived,
+            arrived_at=arrived_at,
+            user_id=user_id,
+            question=question,
+            previous=previous,
+            query=query,
+            rewritten=rewritten,
+            rewrite_ms=rewrite_ms,
+        )
 
     # Retrieve before streaming starts, so the database session is done being used
     # by the time the response body begins.
@@ -127,6 +168,10 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             rewritten=rewritten,
             rewrite_ms=rewrite_ms,
             standalone_question=query if rewritten and settings.trace_questions else None,
+            route=route.kind,
+            route_ms=route_ms,
+            agent_steps=agent_steps,
+            agent_stop_reason=route.result.stop_reason,
         )
 
     def events() -> Iterator[str]:
@@ -160,7 +205,86 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             # Without token counts the reserved cost stands, so stopping early is never free.
             cost = cost_usd(stats.prompt_tokens, stats.completion_tokens)
             if cost is not None:
-                settle(record_id, cost)
+                settle(record_id, cost + routing_cost)
+
+    return ClosingStreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Request-ID": request_id},
+    )
+
+
+def _agent_response(
+    *,
+    route: Route,
+    route_ms: int,
+    agent_steps: list[dict],
+    request_id: str,
+    record_id: int,
+    arrived: float,
+    arrived_at: datetime,
+    user_id: int,
+    question: str,
+    previous: list[str],
+    query: str,
+    rewritten: bool,
+    rewrite_ms: int | None,
+) -> ClosingStreamingResponse:
+    """The agent acted: report its tool steps and its reply. No retrieval, no answer model."""
+    routing_cost = route.result.cost_usd
+
+    def build_trace(first_token_ms: int | None, error: str | None) -> ChatTrace:
+        return ChatTrace(
+            request_id=request_id,
+            timestamp=_utc_timestamp(arrived_at),
+            user_id=user_id,
+            question=question if settings.trace_questions else None,
+            question_chars=len(question),
+            include_history=search_scope(query).include_history,
+            about_rulemaking=about_rulemaking(query),
+            sources=[],
+            model=settings.groq_model,
+            prompt_version=prompt_version(),
+            top_k=settings.top_k,
+            retrieval_ms=0,
+            first_token_ms=first_token_ms,
+            total_ms=_ms(time.perf_counter() - arrived),
+            prompt_tokens=None,
+            completion_tokens=None,
+            llm_queue_ms=None,
+            cost_usd=routing_cost,
+            declined=False,
+            answer_chars=len(route.answer),
+            error=error,
+            previous_questions=len(previous),
+            rewritten=rewritten,
+            rewrite_ms=rewrite_ms,
+            standalone_question=query if rewritten and settings.trace_questions else None,
+            route=route.kind,
+            route_ms=route_ms,
+            agent_steps=agent_steps,
+            agent_stop_reason=route.result.stop_reason,
+        )
+
+    def events() -> Iterator[str]:
+        first_token_ms: int | None = None
+        error: str | None = None
+        try:
+            if rewritten:
+                yield sse({"type": "query", "question": query})
+            items = [
+                {"tool": s.name, "outcome": s.outcome} for s in route.result.steps if s.kind == "tool"
+            ]
+            yield sse({"type": "steps", "items": items})
+            first_token_ms = _ms(time.perf_counter() - arrived)
+            yield sse({"type": "token", "text": route.answer})
+            yield sse({"type": "done"})
+        except GeneratorExit:
+            error = "client disconnected"
+            raise
+        finally:
+            write_trace(build_trace(first_token_ms, error))
+            settle(record_id, routing_cost)
 
     return ClosingStreamingResponse(
         events(),

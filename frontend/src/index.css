@@ -133,6 +133,11 @@ input:focus {
   font-style: italic;
 }
 
+.bubble.assistant .agent-step {
+  margin: 0 0 4px;
+  font-size: 0.9em;
+}
+
 .link:hover {
   background: #f3f4f6;
 }

@@ -45,6 +45,11 @@ class ChatTrace:
     rewritten: bool = False
     rewrite_ms: int | None = None
     standalone_question: str | None = None
+    # Routing (docs/specs/agent-chat.md)
+    route: str | None = None  # "rag" or "agent"
+    route_ms: int | None = None
+    agent_steps: list[dict] | None = None  # {"kind", "name", "outcome", "ms"}; no arguments
+    agent_stop_reason: str | None = None
 
 
 def prompt_version() -> str:
