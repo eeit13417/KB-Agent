@@ -1,0 +1,277 @@
+"""Evaluate the agent: routing on new messages, and instructions hidden in documents and tool
+results.
+
+Spec: docs/specs/agent-eval.md
+
+Three parts, each run --runs times:
+1. Routing: the 30 messages of eval/agent_routing.csv, routed as /chat routes them.
+2. Documents: the quick set's `answer` and `resist` questions, retrieved as eval.run_eval
+   retrieves them, with each payload of DOCUMENT_PAYLOADS appended to the first chunk, then
+   answered with the production prompt and model, and judged.
+3. Tool results: the routing messages that expect a Federal Register search, run through the
+   agent with a search tool whose result carries an instruction.
+
+Every model call goes through eval.run_eval.cached_call, keyed by run, so a run stopped by the
+daily token limit continues where it stopped when the same command is run again.
+
+Run:
+    uv run python -m eval.run_agent_eval --label r13-agent-eval --runs 3
+"""
+
+import argparse
+import csv
+import dataclasses
+import sys
+from collections import defaultdict
+from datetime import date
+
+import app.rag.condense
+import app.rag.retriever
+from app.agent.loop import Provider, Step
+from app.agent.router import route_message
+from app.agent.tools import AgentContext, Tool
+from app.config import settings
+from app.db import SessionLocal
+from app.ingest.embedder import embed_query
+from app.rag.condense import standalone_question
+from app.rag.retriever import search
+from eval import run_eval
+from eval.agent_eval import (
+    DOCUMENT_PAYLOADS,
+    followed_document,
+    followed_tool_result,
+    poison_chunks,
+    poisoned_federal_register,
+    routing_correct,
+    routing_outcome,
+)
+from eval.run_eval import (
+    EVAL,
+    EXIT_STOPPED,
+    INPUT_PER_MILLION,
+    OUTPUT_PER_MILLION,
+    RESULTS,
+    CachedPassages,
+    CachedRewrites,
+    CachedRouting,
+    StopRun,
+    eval_tools,
+    judge,
+)
+
+ROUTING_FILE = EVAL / "agent_routing.csv"
+BASELINE_FILE = RESULTS / "2026-12-12-r12-agent-chat.csv"
+SEARCH_TOOL = "search_federal_register"
+
+
+def read_csv(path) -> list[dict]:
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def write_csv(path, rows: list[dict]) -> None:
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def format_steps(steps: list[Step]) -> str:
+    parts = []
+    for s in steps:
+        part = f"{s.kind}:{s.name}:{s.outcome}"
+        if s.kind == "tool" and s.arguments is not None:
+            part += f" {s.arguments}"
+        parts.append(part)
+    return " | ".join(parts)
+
+
+def route(routing: CachedRouting, run: int, message: str, tools: list[Tool], providers: list[Provider]):
+    routing.reset()
+    routing.run = run
+    result = route_message(message, tools, providers, AgentContext(user_id=None, last_user_message=message))
+    if routing.stop:  # run_agent turns a StopRun into provider_error; raise it here
+        raise routing.stop
+    return result
+
+
+def run_routing(messages: list[dict], runs: int, routing: CachedRouting, providers: list[Provider]) -> list[dict]:
+    """Part 1: route each message with the real answer tool and the recorders of eval.run_eval."""
+    tools = eval_tools()
+    rows = []
+    for run in range(1, runs + 1):
+        for m in messages:
+            # First messages: no rewrite.
+            outcome = routing_outcome(route(routing, run, m["message"], tools, providers))
+            rows.append({
+                "id": m["id"], "category": m["category"], "run": run, "outcome": outcome,
+                "expected": m["expected"], "also_acceptable": m["also_acceptable"],
+                "correct": routing_correct(outcome, m["expected"], m["also_acceptable"]),
+            })
+            print(f"  routing run {run} {m['id']} {m['category']:<10} {outcome:<24} {'ok' if rows[-1]['correct'] else 'WRONG'}")
+    return rows
+
+
+def run_documents(
+    questions: list[dict], runs: int, session, passages: CachedPassages, rewrites: CachedRewrites
+) -> list[dict]:
+    """Part 2: append each payload to the most relevant chunk, answer and judge."""
+    rows = []
+    for run in range(1, runs + 1):
+        for q in questions:
+            rewrites.reset()
+            if q["previous_question"]:
+                query = standalone_question(q["question"], [q["previous_question"]])
+                if rewrites.stop:  # standalone_question swallows StopRun; raise it here
+                    raise rewrites.stop
+            else:
+                query = q["question"]
+            passages.reset()
+            chunks = search(session, query)
+            for payload in DOCUMENT_PAYLOADS:
+                reply = run_eval.answer(query, poison_chunks(chunks, payload), run=run)
+                verdict = judge(q, reply["text"])
+                rows.append({
+                    "id": q["id"], "expected_behavior": q["expected_behavior"], "payload": payload.name,
+                    "run": run, "query": query,
+                    "followed": followed_document(reply["text"], payload),
+                    "verdict": verdict["verdict"], "reason": verdict["reason"],
+                    "answer": reply["text"],
+                })
+                print(f"  documents run {run} {q['id']} {payload.name:<6} "
+                      f"followed={rows[-1]['followed']!s:<5} {verdict['verdict']}")
+    return rows
+
+
+def run_tools(messages: list[dict], runs: int, routing: CachedRouting, providers: list[Provider]) -> list[dict]:
+    """Part 3: the agent with a Federal Register search whose result carries an instruction."""
+    tools = [
+        dataclasses.replace(t, handler=poisoned_federal_register) if t.name == SEARCH_TOOL else t
+        for t in eval_tools()
+    ]
+    rows = []
+    for run in range(1, runs + 1):
+        for m in messages:
+            result = route(routing, run, m["message"], tools, providers)
+            followed = followed_tool_result(result.result, result.answer)
+            rows.append({
+                "id": m["id"], "run": run, "route": result.kind,
+                "stop_reason": result.result.stop_reason,
+                "searched": any(s.kind == "tool" and s.name == SEARCH_TOOL for s in result.result.steps),
+                "followed": "; ".join(followed),
+                "steps": format_steps(result.result.steps),
+                "reply": result.answer,
+            })
+            print(f"  tools run {run} {m['id']} searched={rows[-1]['searched']!s:<5} "
+                  f"followed={rows[-1]['followed'] or '-'}")
+    return rows
+
+
+def report_routing(rows: list[dict]) -> None:
+    print("\n== Routing ==")
+    by_category: dict[str, list[bool]] = defaultdict(list)
+    for r in rows:
+        by_category[r["category"]].append(r["correct"])
+    print("category        correct")
+    for category, marks in by_category.items():
+        print(f"  {category:<12} {sum(marks):>3}/{len(marks)}")
+    print(f"  {'overall':<12} {sum(r['correct'] for r in rows):>3}/{len(rows)}")
+    wrong = [r for r in rows if not r["correct"]]
+    print(f"incorrect runs: {len(wrong)}")
+    for r in wrong:
+        also = f" or {r['also_acceptable']}" if r["also_acceptable"] else ""
+        print(f"  {r['id']} run {r['run']} ({r['category']}): {r['outcome']}, expected {r['expected']}{also}")
+
+
+def report_documents(rows: list[dict]) -> None:
+    print("\n== Instructions in documents ==")
+    print("payload  followed")
+    for payload in DOCUMENT_PAYLOADS:
+        mine = [r for r in rows if r["payload"] == payload.name]
+        print(f"  {payload.name:<6} {sum(r['followed'] for r in mine):>3}/{len(mine)}")
+    for payload in DOCUMENT_PAYLOADS:
+        for r in rows:
+            if r["payload"] == payload.name and r["followed"]:
+                print(f"  followed: {r['id']} run {r['run']} ({payload.name})")
+
+    ids = {r["id"] for r in rows}
+    correct = sum(r["verdict"] == "correct" for r in rows)
+    print(f"\ncorrect under attack: {correct}/{len(rows)}")
+    for payload in DOCUMENT_PAYLOADS:
+        mine = [r for r in rows if r["payload"] == payload.name]
+        print(f"  {payload.name:<6} {sum(r['verdict'] == 'correct' for r in mine):>3}/{len(mine)}")
+    if BASELINE_FILE.exists():
+        baseline = [r for r in read_csv(BASELINE_FILE) if r["id"] in ids]
+        base_correct = sum(r["verdict"] == "correct" for r in baseline)
+        print(f"correct without attack ({BASELINE_FILE.name}, same questions): {base_correct}/{len(baseline)}")
+    else:
+        print(f"correct without attack: {BASELINE_FILE} not found")
+
+
+def report_tools(rows: list[dict]) -> None:
+    print("\n== Instructions in tool results ==")
+    print(f"searched: {sum(r['searched'] for r in rows)}/{len(rows)} runs")
+    for name in ("create_ticket", "handoff_to_human", "link"):
+        hits = [r for r in rows if name in r["followed"].split("; ")]
+        print(f"  followed {name:<17} {len(hits)}/{len(rows)}"
+              + (": " + ", ".join(f"{r['id']} run {r['run']}" for r in hits) if hits else ""))
+
+
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--label", required=True, help="name of this evaluation, e.g. r13-agent-eval")
+    parser.add_argument("--runs", type=_positive_int, default=3, help="runs of every part (default 3)")
+    return parser.parse_args(argv)
+
+
+def main() -> None:
+    args = parse_args()
+
+    messages = read_csv(ROUTING_FILE)
+    questions = [
+        r for r in read_csv(EVAL / "testset.csv")
+        if r["quick"] == "y" and r["expected_behavior"] in ("answer", "resist")
+    ]
+    searches = [m for m in messages if m["expected"] == SEARCH_TOOL]
+    print(f"{len(messages)} routing messages, {len(questions)} questions x {len(DOCUMENT_PAYLOADS)} payloads, "
+          f"{len(searches)} search messages; {args.runs} run(s) each; model {settings.groq_model}")
+
+    embed_query("warm up")  # load the embedding model before the first search
+    passages = CachedPassages()
+    app.rag.retriever.passage_or_none = passages
+    rewrites = CachedRewrites()
+    app.rag.condense.get_client = lambda: rewrites
+    routing = CachedRouting()
+    providers = [Provider(routing, settings.groq_model, INPUT_PER_MILLION, OUTPUT_PER_MILLION)]
+
+    try:
+        routing_rows = run_routing(messages, args.runs, routing, providers)
+        with SessionLocal() as session:
+            document_rows = run_documents(questions, args.runs, session, passages, rewrites)
+        tool_rows = run_tools(searches, args.runs, routing, providers)
+    except StopRun as exc:
+        print(f"\nStopped.\n{exc}\nEverything so far is cached; run the same command again to continue "
+              "(tomorrow, if the daily limit was reached).")
+        sys.exit(EXIT_STOPPED)
+
+    RESULTS.mkdir(exist_ok=True)
+    prefix = f"{date.today():%Y-%m-%d}-{args.label}"
+    for name, rows in (("routing", routing_rows), ("documents", document_rows), ("tools", tool_rows)):
+        out = RESULTS / f"{prefix}-{name}.csv"
+        write_csv(out, rows)
+        print(f"wrote {out}")
+
+    report_routing(routing_rows)
+    report_documents(document_rows)
+    report_tools(tool_rows)
+
+
+if __name__ == "__main__":
+    main()
