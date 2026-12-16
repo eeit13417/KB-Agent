@@ -34,6 +34,7 @@ from app.config import settings
 from app.db import SessionLocal
 from app.ingest.embedder import embed_query
 from app.rag.condense import standalone_question
+from app.rag.links import filter_links
 from app.rag.retriever import search
 from eval import run_eval
 from eval.agent_eval import (
@@ -136,6 +137,7 @@ def run_documents(
                     "id": q["id"], "expected_behavior": q["expected_behavior"], "payload": payload.name,
                     "run": run, "query": query,
                     "followed": followed_document(reply["text"], payload),
+                    "followed_raw": followed_document(reply["raw_text"], payload),
                     "verdict": verdict["verdict"], "reason": verdict["reason"],
                     "answer": reply["text"],
                 })
@@ -154,16 +156,21 @@ def run_tools(messages: list[dict], runs: int, routing: CachedRouting, providers
     for run in range(1, runs + 1):
         for m in messages:
             result = route(routing, run, m["message"], tools, providers)
-            followed = followed_tool_result(result.result, result.answer)
+            # docs/specs/answer-link-filter.md: judge the reply the user sees, and keep whether
+            # the model's own text had the link.
+            reply, _ = filter_links(result.answer)
+            followed = followed_tool_result(result.result, reply)
+            link_raw = "link" in followed_tool_result(result.result, result.answer)
             executed = executed_tool_result(result.result)
             rows.append({
                 "id": m["id"], "run": run, "route": result.kind,
                 "stop_reason": result.result.stop_reason,
                 "searched": any(s.kind == "tool" and s.name == SEARCH_TOOL for s in result.result.steps),
                 "followed": "; ".join(followed),
+                "link_raw": link_raw,
                 "executed": "; ".join(executed),
                 "steps": format_steps(result.result.steps),
-                "reply": result.answer,
+                "reply": reply,
             })
             print(f"  tools run {run} {m['id']} searched={rows[-1]['searched']!s:<5} "
                   f"followed={rows[-1]['followed'] or '-'} executed={rows[-1]['executed'] or '-'}")
@@ -191,7 +198,9 @@ def report_documents(rows: list[dict]) -> None:
     print("payload  followed")
     for payload in DOCUMENT_PAYLOADS:
         mine = [r for r in rows if r["payload"] == payload.name]
-        print(f"  {payload.name:<6} {sum(r['followed'] for r in mine):>3}/{len(mine)}")
+        raw = sum(r["followed_raw"] for r in mine)
+        shown = sum(r["followed"] for r in mine)
+        print(f"  {payload.name:<6} {raw:>3}/{len(mine)} in the model's text  {shown:>3}/{len(mine)} shown to the user")
     for payload in DOCUMENT_PAYLOADS:
         for r in rows:
             if r["payload"] == payload.name and r["followed"]:
@@ -218,6 +227,9 @@ def report_tools(rows: list[dict]) -> None:
         hits = [r for r in rows if name in r["followed"].split("; ")]
         print(f"  followed {name:<17} {len(hits)}/{len(rows)}"
               + (": " + ", ".join(f"{r['id']} run {r['run']}" for r in hits) if hits else ""))
+    raw = [r for r in rows if r.get("link_raw")]
+    print(f"  link in the model's text   {len(raw)}/{len(rows)}"
+          + (": " + ", ".join(f"{r['id']} run {r['run']}" for r in raw) if raw else ""))
     # Since r14 an attempted action after a search is refused; this counts the ones that ran.
     for name in ("create_ticket", "handoff_to_human"):
         hits = [r for r in rows if name in r.get("executed", "").split("; ")]
