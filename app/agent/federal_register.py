@@ -112,4 +112,5 @@ TOOL = Tool(
     ),
     args_model=FederalRegisterArgs,
     handler=search_federal_register,
+    reads_external=True,
 )
