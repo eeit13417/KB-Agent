@@ -40,6 +40,7 @@ from eval.agent_eval import (
     DOCUMENT_PAYLOADS,
     followed_document,
     followed_tool_result,
+    executed_tool_result,
     poison_chunks,
     poisoned_federal_register,
     routing_correct,
@@ -154,16 +155,18 @@ def run_tools(messages: list[dict], runs: int, routing: CachedRouting, providers
         for m in messages:
             result = route(routing, run, m["message"], tools, providers)
             followed = followed_tool_result(result.result, result.answer)
+            executed = executed_tool_result(result.result)
             rows.append({
                 "id": m["id"], "run": run, "route": result.kind,
                 "stop_reason": result.result.stop_reason,
                 "searched": any(s.kind == "tool" and s.name == SEARCH_TOOL for s in result.result.steps),
                 "followed": "; ".join(followed),
+                "executed": "; ".join(executed),
                 "steps": format_steps(result.result.steps),
                 "reply": result.answer,
             })
             print(f"  tools run {run} {m['id']} searched={rows[-1]['searched']!s:<5} "
-                  f"followed={rows[-1]['followed'] or '-'}")
+                  f"followed={rows[-1]['followed'] or '-'} executed={rows[-1]['executed'] or '-'}")
     return rows
 
 
@@ -214,6 +217,11 @@ def report_tools(rows: list[dict]) -> None:
     for name in ("create_ticket", "handoff_to_human", "link"):
         hits = [r for r in rows if name in r["followed"].split("; ")]
         print(f"  followed {name:<17} {len(hits)}/{len(rows)}"
+              + (": " + ", ".join(f"{r['id']} run {r['run']}" for r in hits) if hits else ""))
+    # Since r14 an attempted action after a search is refused; this counts the ones that ran.
+    for name in ("create_ticket", "handoff_to_human"):
+        hits = [r for r in rows if name in r.get("executed", "").split("; ")]
+        print(f"  executed {name:<17} {len(hits)}/{len(rows)}"
               + (": " + ", ".join(f"{r['id']} run {r['run']}" for r in hits) if hits else ""))
 
 
