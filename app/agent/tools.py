@@ -40,6 +40,10 @@ class Tool:
     args_model: type[pydantic.BaseModel]
     handler: Callable[[pydantic.BaseModel, AgentContext], str]
     terminal: bool = False
+    # docs/specs/agent-tool-guard.md: once a reads_external tool has returned in a request,
+    # a side_effects tool may no longer run in it. Not shown to the model.
+    reads_external: bool = False
+    side_effects: bool = False
 
     def schema(self) -> dict:
         return {

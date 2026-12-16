@@ -68,6 +68,7 @@ def ticket_tool(session_factory: Callable[[], Session]) -> Tool:
         description=TICKET_DESCRIPTION,
         args_model=TicketArgs,
         handler=handler,
+        side_effects=True,
     )
 
 
@@ -84,4 +85,5 @@ def handoff_tool(session_factory: Callable[[], Session]) -> Tool:
         description=HANDOFF_DESCRIPTION,
         args_model=HandoffArgs,
         handler=handler,
+        side_effects=True,
     )
