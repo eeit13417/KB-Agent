@@ -13,7 +13,7 @@ from app.api.deps import get_db, get_current_user
 from app.api.streaming import ClosingStreamingResponse
 from app.config import settings
 from app.limits import LimitExceeded, admit, settle
-from app.agent.router import Route, build_tools, default_providers, route_message
+from app.agent.router import ANSWER_TOOL, Route, build_tools, default_providers, route_message
 from app.agent.tools import AgentContext
 from app.db import SessionLocal
 from app.rag.condense import standalone_question
@@ -174,6 +174,12 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             agent_stop_reason=route.result.stop_reason,
         )
 
+    hidden_steps = [
+        {"tool": s.name, "outcome": s.outcome}
+        for s in route.result.steps
+        if s.kind == "tool" and s.name != ANSWER_TOOL
+    ]
+
     def events() -> Iterator[str]:
         stats = AnswerStats()
         parts: list[str] = []
@@ -182,6 +188,9 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
         try:
             if rewritten:
                 yield sse({"type": "query", "question": query})
+            if hidden_steps:
+                # docs/specs/agent-tool-guard.md: no action hidden behind an ordinary answer.
+                yield sse({"type": "steps", "items": hidden_steps})
             yield sse({"type": "citations", "items": [c.model_dump() for c in citations]})
             for token in stream_answer(query, chunks, stats=stats):
                 if first_token_ms is None:

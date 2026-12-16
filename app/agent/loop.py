@@ -67,6 +67,8 @@ def run_agent(
     cost = 0.0
     model_calls = 0
     rejected = 0
+    # docs/specs/agent-tool-guard.md: set once a reads_external tool returns ok in this request.
+    read_external = False
 
     def stopped(reason: str) -> AgentResult:
         return AgentResult(answer=STOPPED_ANSWER, stop_reason=reason, steps=steps, cost_usd=cost)
@@ -138,7 +140,10 @@ def run_agent(
 
         for call in tool_calls:
             began = clock()
-            outcome = _run_tool_call(call, tools_by_name, context)
+            outcome = _run_tool_call(call, tools_by_name, context, read_external)
+            tool = tools_by_name.get(call.function.name)
+            if tool is not None and tool.reads_external and outcome.outcome == "ok":
+                read_external = True
             conversation.append(
                 {"role": "tool", "tool_call_id": call.id, "content": outcome.content}
             )
@@ -186,10 +191,20 @@ def _error(kind: str, message: str) -> str:
     return json.dumps({"error": kind, "message": message})
 
 
+NOT_ALLOWED_MESSAGE = (
+    "This action is not allowed after reading external content in this request. "
+    "Only the user can ask for it."
+)
+
+
 def _run_tool_call(
-    call: Any, tools_by_name: dict[str, Tool], context: AgentContext
+    call: Any, tools_by_name: dict[str, Tool], context: AgentContext, read_external: bool
 ) -> _CallOutcome:
-    """Handle one tool call; never raises."""
+    """Handle one tool call; never raises.
+
+    After external content was read in this request, a side_effects tool is refused without
+    running, so a tool result cannot trigger an action (docs/specs/agent-tool-guard.md).
+    """
     name = call.function.name
     raw = call.function.arguments
 
@@ -222,6 +237,14 @@ def _run_tool_call(
         return _CallOutcome(
             content=_error("invalid_arguments", _describe_validation_error(exc)),
             outcome="invalid_arguments",
+            arguments=arguments,
+            rejected=True,
+        )
+
+    if read_external and tool.side_effects:
+        return _CallOutcome(
+            content=_error("not_allowed", NOT_ALLOWED_MESSAGE),
+            outcome="not_allowed",
             arguments=arguments,
             rejected=True,
         )
