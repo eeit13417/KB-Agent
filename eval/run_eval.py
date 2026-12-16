@@ -52,6 +52,7 @@ from app.ingest.embedder import embed_query
 from app.rag.condense import standalone_question
 from app.rag.generator import NO_ANSWER, build_messages, get_client
 from app.rag.hyde import HYDE_PROMPT, hypothetical_passage
+from app.rag.links import filter_links
 from app.rag.retriever import search
 from eval.metrics import document_hit, parse_sources, query_cost, source_hit, summarize
 
@@ -301,7 +302,8 @@ def handoff_verdict(row: dict) -> dict:
 
 def answer(question: str, chunks, run: int = 1) -> dict:
     if not chunks:  # same short-cut as stream_answer
-        return {"text": NO_ANSWER, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0}
+        return {"text": NO_ANSWER, "raw_text": NO_ANSWER, "links_removed": 0,
+                "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0}
     messages = build_messages(question, chunks)
     payload = {"model": settings.groq_model, "messages": messages, "temperature": 0.2}
 
@@ -315,7 +317,11 @@ def answer(question: str, chunks, run: int = 1) -> dict:
             "seconds": time.perf_counter() - started,
         }
 
-    return cached_call("answers", payload, call, run=run)
+    # The cache keeps the model's text; the filter runs after it, so the evaluation measures
+    # what the user sees (docs/specs/answer-link-filter.md).
+    result = cached_call("answers", payload, call, run=run)
+    text, links_removed = filter_links(result["text"])
+    return {**result, "text": text, "raw_text": result["text"], "links_removed": links_removed}
 
 
 def judge(row: dict, answer_text: str) -> dict:

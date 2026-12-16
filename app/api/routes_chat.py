@@ -18,6 +18,7 @@ from app.agent.tools import AgentContext
 from app.db import SessionLocal
 from app.rag.condense import standalone_question
 from app.rag.generator import NO_ANSWER, AnswerStats, stream_answer
+from app.rag.links import LinkFilter, filter_links
 from app.rag.ranking import about_rulemaking
 from app.rag.retriever import search
 from app.rag.versions import search_scope
@@ -138,7 +139,9 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
         for c in chunks
     ]
 
-    def build_trace(answer: str, first_token_ms: int | None, stats: AnswerStats, error: str | None) -> ChatTrace:
+    def build_trace(
+        answer: str, first_token_ms: int | None, stats: AnswerStats, error: str | None, links_removed: int
+    ) -> ChatTrace:
         return ChatTrace(
             request_id=request_id,
             timestamp=_utc_timestamp(arrived_at),
@@ -172,6 +175,7 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             route_ms=route_ms,
             agent_steps=agent_steps,
             agent_stop_reason=route.result.stop_reason,
+            links_removed=links_removed,
         )
 
     hidden_steps = [
@@ -182,6 +186,8 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
 
     def events() -> Iterator[str]:
         stats = AnswerStats()
+        # docs/specs/answer-link-filter.md: links off .gov hosts never reach the user.
+        links = LinkFilter()
         parts: list[str] = []
         first_token_ms: int | None = None
         error: str | None = None
@@ -193,10 +199,18 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
                 yield sse({"type": "steps", "items": hidden_steps})
             yield sse({"type": "citations", "items": [c.model_dump() for c in citations]})
             for token in stream_answer(query, chunks, stats=stats):
+                text = links.feed(token)
+                if text:
+                    if first_token_ms is None:
+                        first_token_ms = _ms(time.perf_counter() - arrived)
+                    parts.append(text)
+                    yield sse({"type": "token", "text": text})
+            text = links.finish()
+            if text:
                 if first_token_ms is None:
                     first_token_ms = _ms(time.perf_counter() - arrived)
-                parts.append(token)
-                yield sse({"type": "token", "text": token})
+                parts.append(text)
+                yield sse({"type": "token", "text": text})
             yield sse({"type": "done"})
         except GeneratorExit:
             error = "client disconnected"
@@ -210,7 +224,7 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             yield sse({"type": "error", "message": user_error_message(exc)})
         finally:
             # One trace per request, however the stream ended; write_trace never raises.
-            write_trace(build_trace("".join(parts), first_token_ms, stats, error))
+            write_trace(build_trace("".join(parts), first_token_ms, stats, error, links.removed))
             # Without token counts the reserved cost stands, so stopping early is never free.
             cost = cost_usd(stats.prompt_tokens, stats.completion_tokens)
             if cost is not None:
@@ -241,6 +255,7 @@ def _agent_response(
 ) -> ClosingStreamingResponse:
     """The agent acted: report its tool steps and its reply. No retrieval, no answer model."""
     routing_cost = route.result.cost_usd
+    reply, links_removed = filter_links(route.answer)
 
     def build_trace(first_token_ms: int | None, error: str | None) -> ChatTrace:
         return ChatTrace(
@@ -263,7 +278,7 @@ def _agent_response(
             llm_queue_ms=None,
             cost_usd=routing_cost,
             declined=False,
-            answer_chars=len(route.answer),
+            answer_chars=len(reply),
             error=error,
             previous_questions=len(previous),
             rewritten=rewritten,
@@ -273,6 +288,7 @@ def _agent_response(
             route_ms=route_ms,
             agent_steps=agent_steps,
             agent_stop_reason=route.result.stop_reason,
+            links_removed=links_removed,
         )
 
     def events() -> Iterator[str]:
@@ -286,7 +302,7 @@ def _agent_response(
             ]
             yield sse({"type": "steps", "items": items})
             first_token_ms = _ms(time.perf_counter() - arrived)
-            yield sse({"type": "token", "text": route.answer})
+            yield sse({"type": "token", "text": reply})
             yield sse({"type": "done"})
         except GeneratorExit:
             error = "client disconnected"
