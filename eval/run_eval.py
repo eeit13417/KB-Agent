@@ -26,6 +26,10 @@ Run:
     uv run python -m eval.run_eval --label baseline            # all 117 questions
     uv run python -m eval.run_eval --label baseline --quick    # the 20-question quick set
     uv run python -m eval.run_eval --label r6 --runs 3         # three runs, compared with eval.compare
+    uv run python -m eval.run_eval --label r16 --runs 3 --provider gemini   # answers by Gemini
+
+With --provider gemini only the answer model changes (docs/specs/gemini-fallback.md): routing,
+rewrite, passages and the judge stay on Groq.
 """
 
 import argparse
@@ -39,6 +43,7 @@ import time
 from datetime import date
 from types import SimpleNamespace
 
+import openai
 from groq import BadRequestError, RateLimitError
 
 import app.rag.condense
@@ -48,6 +53,7 @@ from app.agent.router import Route, build_tools, route_message
 from app.agent.tools import AgentContext, Tool
 from app.config import settings
 from app.db import SessionLocal
+from app.llm import gemini_client
 from app.ingest.embedder import embed_query
 from app.rag.condense import standalone_question
 from app.rag.generator import NO_ANSWER, build_messages, get_client
@@ -125,6 +131,12 @@ def cache_key(payload: dict, run: int = 1) -> str:
 
 
 def cached_call(kind: str, payload: dict, call, run: int = 1) -> dict:
+    """Serve `payload` from the cache, or make the call and cache its result.
+
+    Groq's and the openai package's (Gemini's) errors are treated alike
+    (docs/specs/gemini-fallback.md): a daily limit or used-up credits stop the run at once;
+    a per-minute limit or an overloaded server is waited out, then stops the run.
+    """
     key = cache_key(payload, run)
     path = CACHE / kind / f"{key}.json"
     if path.exists():
@@ -133,16 +145,24 @@ def cached_call(kind: str, payload: dict, call, run: int = 1) -> dict:
         try:
             result = call()
             break
-        except RateLimitError as exc:
-            if "per day" in str(exc) or "TPD" in str(exc):
+        except (RateLimitError, openai.RateLimitError) as exc:
+            if any(marker in str(exc) for marker in ("per day", "PerDay", "TPD")):
                 raise StopRun(f"{kind}: daily token limit: {exc}") from exc
             if "Request too large" in str(exc):  # waiting does not help; the request must change
                 raise StopRun(f"{kind}: request too large: {exc}") from exc
             wait = 30 * (attempt + 1)  # per-minute limit or a busy model: wait it out
             print(f"    {kind}: rate limited, retrying in {wait}s: {str(exc)[:200]}")
             time.sleep(wait)
+        except openai.InternalServerError as exc:  # HTTP 500 or 503 (Gemini when overloaded)
+            wait = 30 * (attempt + 1)
+            print(f"    {kind}: server error, retrying in {wait}s: {str(exc)[:200]}")
+            time.sleep(wait)
+        except openai.APIStatusError as exc:
+            if exc.status_code == 402:
+                raise StopRun(f"{kind}: out of credits: {exc}") from exc
+            raise
     else:
-        raise StopRun(f"{kind}: still rate limited after retries")
+        raise StopRun(f"{kind}: still rate limited or failing after retries")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     time.sleep(PAUSE)  # only after a real call; cache hits need no pause
@@ -231,9 +251,14 @@ class CachedRouting:
     run_agent turns every client error into provider_error, StopRun included, so a stop is
     kept in `stop` for the runner to raise. `seconds` is the routing calls' own duration
     since the last reset, taken from the cache entries.
+
+    The real client comes from `get_client` (Groq's by default, or gemini_client). Each tool
+    call's extra_content (Gemini's thought signature) is cached and replayed, None when absent
+    (docs/specs/gemini-fallback.md).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, get_client=get_client) -> None:
+        self.get_client = get_client
         # run_agent calls provider.client.chat.completions.create(...)
         self.chat = SimpleNamespace(completions=self)
         self.run = 1
@@ -248,12 +273,17 @@ class CachedRouting:
 
         def call() -> dict:
             started = time.perf_counter()
-            response = get_client().chat.completions.create(**kwargs)
+            response = self.get_client().chat.completions.create(**kwargs)
             message = response.choices[0].message
             return {
                 "content": message.content,
                 "tool_calls": [
-                    {"id": c.id, "name": c.function.name, "arguments": c.function.arguments}
+                    {
+                        "id": c.id,
+                        "name": c.function.name,
+                        "arguments": c.function.arguments,
+                        "extra_content": getattr(c, "extra_content", None),
+                    }
                     for c in message.tool_calls or []
                 ],
                 "prompt_tokens": response.usage.prompt_tokens,
@@ -269,7 +299,10 @@ class CachedRouting:
         self.seconds += entry["seconds"]
         tool_calls = [
             SimpleNamespace(
-                id=c["id"], type="function", function=SimpleNamespace(name=c["name"], arguments=c["arguments"])
+                id=c["id"],
+                type="function",
+                function=SimpleNamespace(name=c["name"], arguments=c["arguments"]),
+                extra_content=c.get("extra_content"),  # entries cached before r16 have no key
             )
             for c in entry["tool_calls"]
         ]
@@ -300,16 +333,34 @@ def handoff_verdict(row: dict) -> dict:
     return {"verdict": verdict, "reason": f"hand-off rule: {HANDOFF_RULE}"}
 
 
-def answer(question: str, chunks, run: int = 1) -> dict:
+PROVIDERS = ("groq", "gemini")
+
+
+def answer_model(provider: str) -> str:
+    return settings.gemini_model if provider == "gemini" else settings.groq_model
+
+
+def answer_prices(provider: str) -> tuple[float, float]:
+    """List prices of the answer model, USD per million input and output tokens."""
+    if provider == "gemini":
+        return settings.gemini_input_per_million, settings.gemini_output_per_million
+    return INPUT_PER_MILLION, OUTPUT_PER_MILLION
+
+
+def answer(question: str, chunks, run: int = 1, provider: str = "groq") -> dict:
     if not chunks:  # same short-cut as stream_answer
         return {"text": NO_ANSWER, "raw_text": NO_ANSWER, "links_removed": 0,
                 "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0}
     messages = build_messages(question, chunks)
-    payload = {"model": settings.groq_model, "messages": messages, "temperature": 0.2}
+    # The model is in the payload, so each provider's answers have their own cache entries.
+    payload = {"model": answer_model(provider), "messages": messages, "temperature": 0.2}
 
     def call() -> dict:
         started = time.perf_counter()
-        response = get_client().chat.completions.create(**payload)
+        client = gemini_client() if provider == "gemini" else get_client()
+        if client is None:
+            raise RuntimeError("GEMINI_API_KEY is not set")
+        response = client.chat.completions.create(**payload)
         return {
             "text": response.choices[0].message.content or "",
             "prompt_tokens": response.usage.prompt_tokens,
@@ -387,6 +438,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--runs", type=_positive_int, default=1, help="answer every question N times (default 1)")
     parser.add_argument("--pause", type=_non_negative_float, default=1,
                         help="seconds to wait after each real LLM call (default 1)")
+    parser.add_argument("--provider", choices=PROVIDERS, default="groq",
+                        help="the answer model's provider (default groq); routing and the judge stay on Groq")
     return parser.parse_args(argv)
 
 
@@ -397,7 +450,9 @@ def main() -> None:
 
     with (EVAL / "testset.csv").open(encoding="utf-8-sig", newline="") as f:
         rows = [r for r in csv.DictReader(f) if not args.quick or r["quick"] == "y"]
-    print(f"{len(rows)} questions x {args.runs} run(s); answering with {settings.groq_model}, judging with {JUDGE_MODEL}")
+    print(f"{len(rows)} questions x {args.runs} run(s); answering with {answer_model(args.provider)}, "
+          f"judging with {JUDGE_MODEL}")
+    input_price, output_price = answer_prices(args.provider)
 
     embed_query("warm up")  # load the embedding model before timing anything
     passages = CachedPassages()
@@ -438,7 +493,7 @@ def main() -> None:
                         # The passage call's own duration counts; its cache lookup and pause do not.
                         retrieval_s = time.perf_counter() - started - passages.spent + passages.seconds
                         retrieved = [(c.title, c.article_no) for c in chunks]
-                        reply = answer(query, chunks, run=run)
+                        reply = answer(query, chunks, run=run, provider=args.provider)
                     else:  # the agent acted: no retrieval, no answer model
                         retrieval_s = 0.0
                         retrieved = None
@@ -448,7 +503,7 @@ def main() -> None:
                     stopped = str(exc)
                     break
                 # The routing call is paid on every question, like /chat settles it (agent-chat amendment 1).
-                cost = query_cost(reply["prompt_tokens"], reply["completion_tokens"], INPUT_PER_MILLION, OUTPUT_PER_MILLION)
+                cost = query_cost(reply["prompt_tokens"], reply["completion_tokens"], input_price, output_price)
                 cost += route.result.cost_usd
                 # Retrieval is measured only where it ran; a question routed to the agent is not retrieved.
                 measured = bool(expected) and retrieved is not None
@@ -480,7 +535,10 @@ def main() -> None:
 
 def report(args, results: list[dict]) -> None:
     summary = summarize(results)
-    label = f"{args.label}{' (quick)' if args.quick else ''}{f' ({args.runs} runs)' if args.runs > 1 else ''}"
+    notes = [f"{args.runs} runs"] if args.runs > 1 else []
+    if getattr(args, "provider", "groq") != "groq":
+        notes.append(f"answers by {answer_model(args.provider)}")
+    label = args.label + (" (quick)" if args.quick else "") + (f" ({'; '.join(notes)})" if notes else "")
     RESULTS.mkdir(exist_ok=True)
     out = RESULTS / f"{date.today():%Y-%m-%d}-{args.label}{'-quick' if args.quick else ''}.csv"
     with out.open("w", encoding="utf-8-sig", newline="") as f:

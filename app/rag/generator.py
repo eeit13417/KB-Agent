@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from groq import Groq
 
 from app.config import settings
+from app.llm import gemini_client
 
 if TYPE_CHECKING:
     # Type hints only: the retriever imports app.rag.hyde, which imports get_client from
@@ -68,19 +69,64 @@ def stream_answer(
         yield NO_ANSWER
         return
 
-    stream = get_client().chat.completions.create(
-        model=settings.groq_model,
-        messages=build_messages(question, chunks),
+    messages = build_messages(question, chunks)
+    # Groq first. If it fails before any text, Gemini answers instead (when its key is set);
+    # a half-written answer is never restarted (docs/specs/gemini-fallback.md).
+    yielded = False
+    try:
+        stream = get_client().chat.completions.create(
+            model=settings.groq_model,
+            messages=messages,
+            stream=True,
+            temperature=0.2,
+        )
+        for chunk in stream:
+            # Groq sends token usage on the last chunk only.
+            usage = getattr(chunk, "usage", None)
+            if stats is not None and usage is not None:
+                stats.prompt_tokens = usage.prompt_tokens
+                stats.completion_tokens = usage.completion_tokens
+                stats.queue_seconds = usage.queue_time
+            text = chunk.choices[0].delta.content if chunk.choices else None
+            if text:
+                if not yielded and stats is not None:
+                    stats.model = settings.groq_model
+                yielded = True
+                yield text
+    except Exception as groq_error:
+        if yielded:
+            raise
+        gemini = gemini_client()
+        if gemini is None:
+            raise
+        if stats is not None:
+            # Nothing Groq reported belongs to the answer the user gets.
+            stats.prompt_tokens = stats.completion_tokens = stats.queue_seconds = None
+        try:
+            for text in _stream_gemini(gemini, messages, stats):
+                yielded = True
+                yield text
+        except Exception as gemini_error:
+            if yielded:
+                raise  # Gemini failed after its text began: that error, not Groq's
+            raise groq_error from gemini_error
+
+
+def _stream_gemini(client, messages: list[dict[str, str]], stats: AnswerStats | None) -> Iterator[str]:
+    stream = client.chat.completions.create(
+        model=settings.gemini_model,
+        messages=messages,
         stream=True,
         temperature=0.2,
+        stream_options={"include_usage": True},
     )
     for chunk in stream:
-        # Groq sends token usage on the last chunk only.
         usage = getattr(chunk, "usage", None)
         if stats is not None and usage is not None:
             stats.prompt_tokens = usage.prompt_tokens
             stats.completion_tokens = usage.completion_tokens
-            stats.queue_seconds = usage.queue_time
         text = chunk.choices[0].delta.content if chunk.choices else None
         if text:
+            if stats is not None:
+                stats.model = settings.gemini_model
             yield text
