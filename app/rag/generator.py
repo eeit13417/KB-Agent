@@ -53,6 +53,8 @@ class AnswerStats:
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     queue_seconds: float | None = None
+    # The model that gave the answer (docs/specs/gemini-fallback.md)
+    model: str | None = None
 
 
 def stream_answer(

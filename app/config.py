@@ -12,7 +12,9 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 60 * 24
 
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"  # docs/specs/gemini-fallback.md
+    gemini_input_per_million: float = 0.30
+    gemini_output_per_million: float = 2.50
     groq_model: str = "openai/gpt-oss-120b"
     groq_api_key: str = ""
     llm_provider: str = "groq"
