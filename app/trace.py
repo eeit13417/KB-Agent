@@ -60,14 +60,18 @@ def prompt_version() -> str:
     return hashlib.sha256(generator.SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
 
 
-def cost_usd(prompt_tokens: int | None, completion_tokens: int | None) -> float | None:
-    """The answer's price in USD at the configured per-million-token prices."""
+def cost_usd(
+    prompt_tokens: int | None, completion_tokens: int | None, model: str | None = None
+) -> float | None:
+    """The answer's price in USD at the configured per-million-token prices: Gemini's for the
+    Gemini model, Groq's otherwise (docs/specs/gemini-fallback.md)."""
     if prompt_tokens is None or completion_tokens is None:
         return None
-    return (
-        prompt_tokens * settings.input_per_million / 1e6
-        + completion_tokens * settings.output_per_million / 1e6
-    )
+    if model is not None and model == settings.gemini_model:
+        input_price, output_price = settings.gemini_input_per_million, settings.gemini_output_per_million
+    else:
+        input_price, output_price = settings.input_per_million, settings.output_per_million
+    return prompt_tokens * input_price / 1e6 + completion_tokens * output_price / 1e6
 
 
 def to_json_line(trace: ChatTrace) -> str:

@@ -154,7 +154,8 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
                 {"title": c.title, "article_no": c.article_no, "status": c.status, "distance": c.distance}
                 for c in chunks
             ],
-            model=settings.groq_model,
+            # The model that answered: Gemini when Groq failed (docs/specs/gemini-fallback.md).
+            model=stats.model or settings.groq_model,
             prompt_version=prompt_version(),
             top_k=settings.top_k,
             retrieval_ms=retrieval_ms,
@@ -163,7 +164,7 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             prompt_tokens=stats.prompt_tokens,
             completion_tokens=stats.completion_tokens,
             llm_queue_ms=None if stats.queue_seconds is None else _ms(stats.queue_seconds),
-            cost_usd=cost_usd(stats.prompt_tokens, stats.completion_tokens),
+            cost_usd=cost_usd(stats.prompt_tokens, stats.completion_tokens, model=stats.model),
             declined=answer == NO_ANSWER,
             answer_chars=len(answer),
             error=error,
@@ -226,7 +227,7 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             # One trace per request, however the stream ended; write_trace never raises.
             write_trace(build_trace("".join(parts), first_token_ms, stats, error, links.removed))
             # Without token counts the reserved cost stands, so stopping early is never free.
-            cost = cost_usd(stats.prompt_tokens, stats.completion_tokens)
+            cost = cost_usd(stats.prompt_tokens, stats.completion_tokens, model=stats.model)
             if cost is not None:
                 settle(record_id, cost + routing_cost)
 

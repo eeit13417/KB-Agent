@@ -15,6 +15,7 @@ from app.agent.actions import handoff_tool, ticket_tool
 from app.agent.loop import AgentResult, Limits, Provider, run_agent
 from app.agent.tools import AgentContext, Tool
 from app.config import settings
+from app.llm import gemini_client
 from app.rag.generator import get_client
 
 ROUTER_PROMPT = """You route messages for a support assistant on U.S. federal labor regulations. Choose one tool.
@@ -68,7 +69,8 @@ def build_tools(session_factory: Callable[[], Session]) -> list[Tool]:
 
 
 def default_providers() -> list[Provider]:
-    return [
+    """Groq first; Gemini second when its key is set (docs/specs/gemini-fallback.md)."""
+    providers = [
         Provider(
             get_client(),
             settings.groq_model,
@@ -76,6 +78,17 @@ def default_providers() -> list[Provider]:
             settings.output_per_million,
         )
     ]
+    gemini = gemini_client()
+    if gemini is not None:
+        providers.append(
+            Provider(
+                gemini,
+                settings.gemini_model,
+                settings.gemini_input_per_million,
+                settings.gemini_output_per_million,
+            )
+        )
+    return providers
 
 
 # Stops that mean routing failed; before any tool succeeded, the question goes to RAG.

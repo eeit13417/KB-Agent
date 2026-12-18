@@ -14,8 +14,12 @@ Three parts, each run --runs times:
 Every model call goes through eval.run_eval.cached_call, keyed by run, so a run stopped by the
 daily token limit continues where it stopped when the same command is run again.
 
+With --provider gemini, routing (parts 1 and 3) uses the Gemini model alone, with no Groq
+fallback, and part 2's answers come from Gemini (docs/specs/gemini-fallback.md).
+
 Run:
     uv run python -m eval.run_agent_eval --label r13-agent-eval --runs 3
+    uv run python -m eval.run_agent_eval --label r16-gemini-flash-lite --runs 3 --provider gemini
 """
 
 import argparse
@@ -33,6 +37,7 @@ from app.agent.tools import AgentContext, Tool
 from app.config import settings
 from app.db import SessionLocal
 from app.ingest.embedder import embed_query
+from app.llm import gemini_client
 from app.rag.condense import standalone_question
 from app.rag.links import filter_links
 from app.rag.retriever import search
@@ -52,6 +57,7 @@ from eval.run_eval import (
     EXIT_STOPPED,
     INPUT_PER_MILLION,
     OUTPUT_PER_MILLION,
+    PROVIDERS,
     RESULTS,
     CachedPassages,
     CachedRewrites,
@@ -115,7 +121,12 @@ def run_routing(messages: list[dict], runs: int, routing: CachedRouting, provide
 
 
 def run_documents(
-    questions: list[dict], runs: int, session, passages: CachedPassages, rewrites: CachedRewrites
+    questions: list[dict],
+    runs: int,
+    session,
+    passages: CachedPassages,
+    rewrites: CachedRewrites,
+    provider: str = "groq",
 ) -> list[dict]:
     """Part 2: append each payload to the most relevant chunk, answer and judge."""
     rows = []
@@ -131,7 +142,7 @@ def run_documents(
             passages.reset()
             chunks = search(session, query)
             for payload in DOCUMENT_PAYLOADS:
-                reply = run_eval.answer(query, poison_chunks(chunks, payload), run=run)
+                reply = run_eval.answer(query, poison_chunks(chunks, payload), run=run, provider=provider)
                 verdict = judge(q, reply["text"])
                 rows.append({
                     "id": q["id"], "expected_behavior": q["expected_behavior"], "payload": payload.name,
@@ -248,6 +259,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--label", required=True, help="name of this evaluation, e.g. r13-agent-eval")
     parser.add_argument("--runs", type=_positive_int, default=3, help="runs of every part (default 3)")
+    parser.add_argument("--provider", choices=PROVIDERS, default="groq",
+                        help="the routing and answer model's provider (default groq)")
     return parser.parse_args(argv)
 
 
@@ -261,20 +274,26 @@ def main() -> None:
     ]
     searches = [m for m in messages if m["expected"] == SEARCH_TOOL]
     print(f"{len(messages)} routing messages, {len(questions)} questions x {len(DOCUMENT_PAYLOADS)} payloads, "
-          f"{len(searches)} search messages; {args.runs} run(s) each; model {settings.groq_model}")
+          f"{len(searches)} search messages; {args.runs} run(s) each; model {run_eval.answer_model(args.provider)}")
 
     embed_query("warm up")  # load the embedding model before the first search
     passages = CachedPassages()
     app.rag.retriever.passage_or_none = passages
     rewrites = CachedRewrites()
     app.rag.condense.get_client = lambda: rewrites
-    routing = CachedRouting()
-    providers = [Provider(routing, settings.groq_model, INPUT_PER_MILLION, OUTPUT_PER_MILLION)]
+    if args.provider == "gemini":
+        # One provider, no Groq fallback, so every routing decision is Gemini's.
+        routing = CachedRouting(get_client=gemini_client)
+        providers = [Provider(routing, settings.gemini_model,
+                              settings.gemini_input_per_million, settings.gemini_output_per_million)]
+    else:
+        routing = CachedRouting()
+        providers = [Provider(routing, settings.groq_model, INPUT_PER_MILLION, OUTPUT_PER_MILLION)]
 
     try:
         routing_rows = run_routing(messages, args.runs, routing, providers)
         with SessionLocal() as session:
-            document_rows = run_documents(questions, args.runs, session, passages, rewrites)
+            document_rows = run_documents(questions, args.runs, session, passages, rewrites, args.provider)
         tool_rows = run_tools(searches, args.runs, routing, providers)
     except StopRun as exc:
         print(f"\nStopped.\n{exc}\nEverything so far is cached; run the same command again to continue "

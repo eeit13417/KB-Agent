@@ -22,6 +22,7 @@ dependencies = [
     "groq>=1.7.0",
     "email-validator>=2.3.0",
     "bcrypt>=5.0.0",
+    "openai>=3.72.0",
 ]
 
 [dependency-groups]

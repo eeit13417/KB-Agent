@@ -124,17 +124,7 @@ def run_agent(
             {
                 "role": "assistant",
                 "content": message.content or "",
-                "tool_calls": [
-                    {
-                        "id": call.id,
-                        "type": "function",
-                        "function": {
-                            "name": call.function.name,
-                            "arguments": call.function.arguments,
-                        },
-                    }
-                    for call in tool_calls
-                ],
+                "tool_calls": [_tool_call_dict(call) for call in tool_calls],
             }
         )
 
@@ -165,6 +155,20 @@ def run_agent(
                 rejected += 1
                 if rejected > limits.max_invalid_calls:
                     return stopped("invalid_calls")
+
+
+def _tool_call_dict(call: Any) -> dict:
+    """A tool call as sent back on the next turn. Gemini 3 needs its extra_content (a thought
+    signature) returned unchanged (docs/specs/gemini-fallback.md); Groq has none."""
+    entry = {
+        "id": call.id,
+        "type": "function",
+        "function": {"name": call.function.name, "arguments": call.function.arguments},
+    }
+    extra_content = getattr(call, "extra_content", None)
+    if extra_content is not None:
+        entry["extra_content"] = extra_content
+    return entry
 
 
 def _call_cost(response: Any, provider: Provider) -> float:
