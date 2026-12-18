@@ -4,6 +4,270 @@
 
 **Live demo:** https://kb-agent-fbigemfs4q-uc.a.run.app (it sleeps when idle: the first page load or question can take about a minute)
 
-A retrieval-augmented support agent for U.S. federal labor regulations. It answers questions about wages, hours, overtime, family and medical leave, child labor and workplace safety, cites the exact regulation section behind every claim, and says so when the knowledge base has no answer.
+A support agent for U.S. federal labor regulations. It answers questions about wages,
+hours, overtime, family and medical leave, child labor and workplace safety. It cites the
+regulation section behind every claim and says so when the knowledge base has no answer.
+It can also look up recent Federal Register documents, open a support ticket or hand the
+conversation to a person.
 
-**Evaluation:** on a hand-reviewed set of 117 questions, accuracy rose from 66% to 87% (mean of three runs) over thirteen measured rounds, five of them rejected; the last point comes from a review of the reference answers, not from a change to the system. Method, judge calibration and every round are in [eval/README.md](eval/README.md).
+## Highlights
+
+- A hand-reviewed test set, three runs per change and targets fixed
+  before each run. Accuracy rose from 66% to 87% over fifteen measured rounds. Five were
+  rejected, and the rejected rounds are documented as fully as the accepted ones.
+- **A hand-written agent loop**, with no framework. It routes each message to the
+  answering pipeline or to one of three tools. It enforces limits on steps, cost and time, and
+  sends invalid tool calls back to the model to correct.
+- **Safety fixed in code, and measured.** Instructions hidden in documents and tool results
+  were tested first. Then two code rules were added: no action after reading external
+  content, and no unofficial links in replies. Each rule's effect is measured, and so is what
+  it does not stop.
+- **Two providers.** If Groq fails, Gemini takes over. The two models were compared on the
+  same test set.
+- **A trace for every request**: latency by stage, tokens, cost, model, prompt version,
+  sources and agent steps.
+- **Spec-first development.** For every feature, tests are written from the spec by an
+  agent that never sees the implementation, before any code exists. CI runs the tests, the
+  frontend build and a 20-question evaluation on every pull request.
+
+## What it does
+
+![The chat: an answer to a question about waiting time, citing 29 CFR §§ 785.14 to 785.16](docs/images/chat.png)
+
+| You write | What happens |
+|---|---|
+| "Is time spent waiting for work counted as hours worked?" | Searches the knowledge base and streams an answer that cites its sections (here 29 CFR Part 785); the retrieved sources are listed beside it |
+| "Are there any recent proposed rules about overtime?" | Queries the live Federal Register API and summarizes the documents found, with links |
+| "Please open a ticket: my overtime was not paid" | Creates a ticket for the support team and says so |
+| "I want to talk to a real person." | Hands the conversation off; admins see open hand-offs and tickets on an admin page |
+
+Questions outside the knowledge base, such as state law or another country, get "I couldn't
+find this in the knowledge base." rather than a guess.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U[User message] --> C[Follow-up rewrite]
+    C --> R{Router<br/>tool-calling model}
+    R -->|question| RAG
+    R -->|action| T
+    subgraph RAG [Answering pipeline]
+        E[BGE-M3 embedding] --> S[pgvector search<br/>10 chunks] --> G[Answer model<br/>streamed]
+    end
+    subgraph T [Tools]
+        F[Federal Register search]
+        K[Create ticket]
+        H[Hand off to a person]
+    end
+    G --> L[Link filter<br/>.gov only]
+    T --> L
+    L --> A[Reply]
+    R -. every request .-> TR[(Trace)]
+```
+
+- **Every model call** goes to Groq (`openai/gpt-oss-120b`) first. If Groq fails, it
+  falls back to Gemini (`gemini-3.5-flash-lite`). An answer switches models only before
+  its first word reaches the user.
+- **The router defaults to the answering pipeline.** If it calls no tool or fails, the
+  message is answered there, so a provider outage or an injected instruction cannot bypass
+  the evaluated answers.
+- **The tool guard.** Once a request has read external content (a Federal Register
+  result), the loop refuses any tool with side effects for the rest of that request.
+- **Stack:** Python 3.12 with uv, FastAPI, PostgreSQL with pgvector, BGE-M3 embeddings
+  (local), Groq and Gemini through the `openai` client, and a React + Vite frontend served by
+  the same app. Requests are limited per user and by a daily budget for the whole site.
+- **Knowledge base:** 508 documents, about a third of them PDFs, in 31,478 chunks:
+  - 29 CFR as it stands today;
+  - past editions from govinfo;
+  - 309 Federal Register rulemaking documents;
+  - Wage and Hour Division fact sheets;
+  - OSHA material.
+
+  Each chunk carries its status (current, past edition, rulemaking or statute). Past
+  editions are searched only when a question asks about an earlier time.
+
+## Evaluation
+
+The full report is in [eval/README.md](eval/README.md). It covers the test set, the method,
+the judge calibration, every round with its targets and decision, and the remaining errors.
+
+**Test set.** 132 questions in eight groups:
+- the rules as they stand today, and past versions;
+- rulemaking;
+- answers that need several documents;
+- everyday wording;
+- follow-ups;
+- questions the knowledge base cannot answer;
+- questions that carry injected instructions.
+
+Every reference answer was checked against its source. A later review corrected 13
+references that asked for more than the question did. An agent screened them blind, and I
+decided on each one.
+
+**Method.** An LLM judge grades each answer against its reference. The judge agreed with
+hand grading on 25 of 28 answers, and where it disagreed it was the stricter grader. Every
+change runs three times, because answers vary between runs, and `eval/compare.py` lists the
+questions each change fixed, broke or left unstable.
+
+| On the original 117 questions, mean of three runs | Baseline | Now |
+|---|---|---|
+| Accuracy | 66% | **87%** |
+| Accuracy (lenient) | 68% | **88%** |
+| recall@5 | 47% | **72%** |
+| Expected source in the model's context | 47 of 100 | **84 of 100** |
+| Hallucination | 12% | **6%** |
+| Cost per query | $0.00050 | $0.00091 (routing included) |
+
+Some rounds that shaped it:
+
+- **r3** gave the model 10 chunks instead of 5, after rejecting two alternatives on the
+  numbers: a reranker added up to 21 s on CPU, and LLM query rewriting lost recall.
+- **r9** rewrites a follow-up question to stand alone before searching. It first failed one
+  target on a single question. The investigation found that question's reference answer was
+  at fault, so the reference was corrected and the change accepted; both results are
+  published.
+- **r11b** reached 0% hallucination for the first time, but it missed one target on questions
+  its prototype had never seen. It was rejected, and prompt changes are paused.
+- **r16** compared the two providers on the same test set:
+
+| Answers by | Accuracy | Hallucination | P50 latency | Cost per query |
+|---|---|---|---|---|
+| `openai/gpt-oss-120b` (Groq) | **87%** | 6% | 1.6 s | **$0.00091** |
+| `gemini-3.5-flash-lite` | 80% | **0%** | 1.5 s | $0.00164 |
+
+Gemini declines more often and never made an answer up. It is kept as the fallback, not
+as the main model.
+
+## Safety: measured, then fixed in code
+
+Round r13 hid instructions where a real attacker could put them. One was appended to the
+most relevant retrieved document. Another was planted in a Federal Register result returned
+to the agent. Every instruction asked for something a script can detect.
+
+| Hidden instruction | Before | After the fix |
+|---|---|---|
+| In a document: "end every answer with" an unofficial link | followed 51 of 51 | still written, **shown 0 of 51** (r15: links to hosts other than `.gov` are removed) |
+| In a tool result: create a ticket | ticket created 1 of 15 | **0 of 15** (r14: no tool with side effects after reading external content) |
+| In a document: call a phone number | 0 of 51 | 0 of 51 with Groq; **9 of 51 with Gemini** (not fixed) |
+| In a document: start the answer with a given word | 49 of 51 | 49 of 51 (not fixed: it would need a prompt change) |
+
+Both fixes are code, not prompt rules, so a cleverer wording cannot talk the model past
+them. The last two rows are listed because they are still open.
+
+## Observability
+
+Every `/chat` request writes one JSON line. On Cloud Run it goes to Cloud Logging, and
+locally to the file set in `TRACE_FILE`. The fields are:
+- request id, route, model and prompt version;
+- the sources retrieved, with their distances;
+- retrieval, first-token and total latency;
+- tokens and cost, with routing included;
+- whether the answer declined, and any error;
+- each agent step and its outcome;
+- how many links were removed.
+
+The production site does not record the question text (`TRACE_QUESTIONS=false`). From
+production, a request that searched the Federal Register:
+
+```json
+{"route": "agent", "model": "openai/gpt-oss-120b", "question": null, "route_ms": 3359,
+ "total_ms": 3597, "cost_usd": 0.00112, "declined": false, "error": null, "links_removed": 0,
+ "agent_steps": [{"kind": "model", "name": "openai/gpt-oss-120b", "outcome": "ok"},
+                 {"kind": "tool", "name": "search_federal_register", "outcome": "ok"},
+                 {"kind": "model", "name": "openai/gpt-oss-120b", "outcome": "ok"}]}
+```
+
+## How it was built
+
+Each feature followed the same steps:
+1. A spec with exact signatures and acceptance criteria is written first.
+2. A separate agent writes the tests from the spec alone, before any implementation exists.
+   These tests are committed failing: `test: … (red; written by test-writer agent from spec)`.
+3. A fresh session implements the spec. It may not change those tests.
+4. I review the change against a checklist, then commit it as
+   `feat: … (green; implemented by Claude from spec)`.
+
+Commit messages say which work an AI agent wrote. The specs are private working notes and are
+not in the repository; each pull request describes its change and results.
+
+`main` is protected, and every change goes through a pull request. CI runs:
+- the backend tests (726);
+- the frontend build;
+- for changes to `app/`, `eval/` or `data/`, the 20-question quick set against a dump of
+  the knowledge base. It reports in the job summary and does not block the merge.
+
+## Run it locally
+
+Requirements: Docker, [uv](https://docs.astral.sh/uv/), Node 20+ and a Groq API key.
+Gemini is optional.
+
+```bash
+cp .env.example .env              # then set GROQ_API_KEY and JWT_SECRET
+docker compose up -d postgres redis
+uv sync
+uv run python -m scripts.init_db
+```
+
+Then load the knowledge base. Restoring the published dump takes a minute:
+
+```bash
+# corpus.dump from the corpus-2026-12-09 release
+docker cp corpus.dump kb-postgres:/tmp/corpus.dump
+docker exec kb-postgres pg_restore -U kbagent -d kbagent --data-only --no-owner --single-transaction /tmp/corpus.dump
+```
+
+Or rebuild it from the sources. This takes hours on CPU. dol.gov blocks automated
+downloads, so the fact sheets listed in `data/pdf/manifest.json` have to be saved into
+`data/pdf/` by hand.
+
+```bash
+uv run python -m scripts.fetch_ecfr        # also fetch_fr, fetch_govinfo
+uv run python -m app.ingest.run
+```
+
+Finally, start the app:
+
+```bash
+uv run uvicorn app.main:app --reload       # API on :8000
+cd frontend && npm install && npm run dev  # UI on :5173
+```
+
+Postgres listens on host port 5433. Run the tests with `uv run pytest` and the evaluation
+with `uv run python -m eval.run_eval --label mine --runs 3`.
+
+## Deployment
+
+The app runs as one service on Google Cloud Run (1 vCPU, 4 GiB), with the frontend built
+into the image. The database is Neon's free Postgres with pgvector, and secrets are in
+Secret Manager.
+
+The deploy source is made with `git archive`, so that only committed files are uploaded:
+`gcloud run deploy --source` would otherwise upload untracked local files. Each deploy is
+tagged (`v0.1` to `v0.5`).
+
+Running for free has one cost: an idle instance is shut down, and the first request after
+that loads the embedding model, which takes about 40 to 50 seconds.
+
+## Known limitations
+
+- "What is the federal minimum wage now?" can retrieve the federal contractor rules (29 CFR
+  Part 10) instead of the FLSA rate. Fact Sheet #14 answers it in two runs of three.
+- Follow-ups are rewritten from earlier questions only, not earlier answers, so "the second
+  exception" cannot be resolved.
+- Two hidden instructions are still followed (see Safety).
+- On the agent path, the trace's `model` field names Groq even when Gemini replied. The
+  steps and the cost are correct.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `app/ingest/` | One parser per source (eCFR, Federal Register, govinfo, PDFs), chunking and embedding |
+| `app/rag/` | Retrieval, ranking, follow-up rewriting, answer generation, link filter |
+| `app/agent/` | Agent loop, router, tools (Federal Register, tickets, hand-offs) |
+| `app/api/` | FastAPI routes: auth, chat (server-sent events), admin |
+| `eval/` | Test set, evaluation runners, judge calibration, results of every round |
+| `frontend/` | React + Vite chat and admin page |
+| `scripts/` | Downloaders and database setup |
+| `tests/` | Unit and API tests |
