@@ -12,6 +12,7 @@ from typing import Any
 import pydantic
 
 from app.agent.tools import AgentContext, Tool, ToolError
+from app.llm import cached_prompt_tokens
 
 
 @dataclass(frozen=True)
@@ -110,7 +111,13 @@ def run_agent(
                 )
                 continue
             steps.append(
-                Step(kind="model", name=provider.model, outcome="ok", seconds=clock() - began)
+                Step(
+                    kind="model",
+                    name=provider.model,
+                    outcome="ok",
+                    seconds=clock() - began,
+                    cached_tokens=cached_prompt_tokens(getattr(response, "usage", None)),
+                )
             )
             cost += _call_cost(response, provider)
             break
@@ -178,8 +185,15 @@ def _call_cost(response: Any, provider: Provider) -> float:
     usage = getattr(response, "usage", None)
     if usage is None:
         return 0.0
+    # Cached prompt tokens at the cached price, or in full when the provider has none
+    # (docs/specs/prompt-caching.md).
+    cached = min(cached_prompt_tokens(usage), usage.prompt_tokens)
+    cached_price = provider.cached_input_per_million
+    if cached_price is None:
+        cached_price = provider.input_per_million
     return (
-        usage.prompt_tokens * provider.input_per_million / 1e6
+        (usage.prompt_tokens - cached) * provider.input_per_million / 1e6
+        + cached * cached_price / 1e6
         + usage.completion_tokens * provider.output_per_million / 1e6
     )
 

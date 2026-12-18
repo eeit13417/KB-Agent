@@ -69,14 +69,22 @@ def cost_usd(
     cached_tokens: int | None = None,
 ) -> float | None:
     """The answer's price in USD at the configured per-million-token prices: Gemini's for the
-    Gemini model, Groq's otherwise (docs/specs/gemini-fallback.md)."""
+    Gemini model, Groq's otherwise (docs/specs/gemini-fallback.md). On Groq, cached prompt
+    tokens are priced at the cached-input price; Gemini ignores them
+    (docs/specs/prompt-caching.md)."""
     if prompt_tokens is None or completion_tokens is None:
         return None
     if model is not None and model == settings.gemini_model:
-        input_price, output_price = settings.gemini_input_per_million, settings.gemini_output_per_million
-    else:
-        input_price, output_price = settings.input_per_million, settings.output_per_million
-    return prompt_tokens * input_price / 1e6 + completion_tokens * output_price / 1e6
+        return (
+            prompt_tokens * settings.gemini_input_per_million / 1e6
+            + completion_tokens * settings.gemini_output_per_million / 1e6
+        )
+    cached = min(cached_tokens or 0, prompt_tokens)
+    return (
+        (prompt_tokens - cached) * settings.input_per_million / 1e6
+        + cached * settings.cached_input_per_million / 1e6
+        + completion_tokens * settings.output_per_million / 1e6
+    )
 
 
 def to_json_line(trace: ChatTrace) -> str:

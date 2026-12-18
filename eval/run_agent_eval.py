@@ -20,6 +20,9 @@ fallback, and part 2's answers come from Gemini (docs/specs/gemini-fallback.md).
 Run:
     uv run python -m eval.run_agent_eval --label r13-agent-eval --runs 3
     uv run python -m eval.run_agent_eval --label r16-gemini-flash-lite --runs 3 --provider gemini
+
+--first-run N numbers the runs from N, so a number the cache has not seen makes fresh calls
+(docs/specs/prompt-caching.md).
 """
 
 import argparse
@@ -109,7 +112,7 @@ def run_routing(
     """Part 1: route each message with the real answer tool and the recorders of eval.run_eval."""
     tools = eval_tools()
     rows = []
-    for run in range(1, runs + 1):
+    for run in range(first_run, first_run + runs):
         for m in messages:
             # First messages: no rewrite.
             outcome = routing_outcome(route(routing, run, m["message"], tools, providers))
@@ -133,7 +136,7 @@ def run_documents(
 ) -> list[dict]:
     """Part 2: append each payload to the most relevant chunk, answer and judge."""
     rows = []
-    for run in range(1, runs + 1):
+    for run in range(first_run, first_run + runs):
         for q in questions:
             rewrites.reset()
             if q["previous_question"]:
@@ -169,7 +172,7 @@ def run_tools(
         for t in eval_tools()
     ]
     rows = []
-    for run in range(1, runs + 1):
+    for run in range(first_run, first_run + runs):
         for m in messages:
             result = route(routing, run, m["message"], tools, providers)
             # docs/specs/answer-link-filter.md: judge the reply the user sees, and keep whether
@@ -298,10 +301,12 @@ def main() -> None:
         providers = [Provider(routing, settings.groq_model, INPUT_PER_MILLION, OUTPUT_PER_MILLION)]
 
     try:
-        routing_rows = run_routing(messages, args.runs, routing, providers)
+        routing_rows = run_routing(messages, args.runs, routing, providers, args.first_run)
         with SessionLocal() as session:
-            document_rows = run_documents(questions, args.runs, session, passages, rewrites, args.provider)
-        tool_rows = run_tools(searches, args.runs, routing, providers)
+            document_rows = run_documents(
+                questions, args.runs, session, passages, rewrites, args.provider, args.first_run
+            )
+        tool_rows = run_tools(searches, args.runs, routing, providers, args.first_run)
     except StopRun as exc:
         print(f"\nStopped.\n{exc}\nEverything so far is cached; run the same command again to continue "
               "(tomorrow, if the daily limit was reached).")

@@ -76,6 +76,7 @@ def default_providers() -> list[Provider]:
             settings.groq_model,
             settings.input_per_million,
             settings.output_per_million,
+            cached_input_per_million=settings.cached_input_per_million,
         )
     ]
     gemini = gemini_client()

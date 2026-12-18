@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from groq import Groq
 
 from app.config import settings
-from app.llm import gemini_client
+from app.llm import cached_prompt_tokens, gemini_client
 
 if TYPE_CHECKING:
     # Type hints only: the retriever imports app.rag.hyde, which imports get_client from
@@ -89,6 +89,7 @@ def stream_answer(
                 stats.prompt_tokens = usage.prompt_tokens
                 stats.completion_tokens = usage.completion_tokens
                 stats.queue_seconds = usage.queue_time
+                stats.cached_tokens = cached_prompt_tokens(usage)
             text = chunk.choices[0].delta.content if chunk.choices else None
             if text:
                 if not yielded and stats is not None:
@@ -104,6 +105,7 @@ def stream_answer(
         if stats is not None:
             # Nothing Groq reported belongs to the answer the user gets.
             stats.prompt_tokens = stats.completion_tokens = stats.queue_seconds = None
+            stats.cached_tokens = None
         try:
             for text in _stream_gemini(gemini, messages, stats):
                 yielded = True
@@ -127,6 +129,7 @@ def _stream_gemini(client, messages: list[dict[str, str]], stats: AnswerStats | 
         if stats is not None and usage is not None:
             stats.prompt_tokens = usage.prompt_tokens
             stats.completion_tokens = usage.completion_tokens
+            stats.cached_tokens = cached_prompt_tokens(usage)
         text = chunk.choices[0].delta.content if chunk.choices else None
         if text:
             if stats is not None:

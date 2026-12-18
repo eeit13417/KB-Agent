@@ -20,7 +20,12 @@ def gemini_client() -> OpenAI | None:
 def cached_prompt_tokens(usage) -> int:
     """Prompt tokens the provider served from its cache: usage.prompt_tokens_details.cached_tokens,
     or 0 when any part of it is missing (docs/specs/prompt-caching.md). Never raises."""
-    raise NotImplementedError
+    details = getattr(usage, "prompt_tokens_details", None)
+    cached = getattr(details, "cached_tokens", None)
+    try:
+        return int(cached) if cached is not None else 0
+    except (TypeError, ValueError):
+        return 0
 
 
 @lru_cache(maxsize=1)
