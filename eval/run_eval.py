@@ -431,6 +431,10 @@ def _non_negative_float(text: str) -> float:
     return value
 
 
+# Groq's price for cached input tokens (docs/specs/prompt-caching.md)
+CACHED_INPUT_PER_MILLION = 0.075
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--label", required=True, help="name of this round, e.g. baseline")
@@ -440,6 +444,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="seconds to wait after each real LLM call (default 1)")
     parser.add_argument("--provider", choices=PROVIDERS, default="groq",
                         help="the answer model's provider (default groq); routing and the judge stay on Groq")
+    parser.add_argument("--first-run", type=_positive_int, default=1,
+                        help="number of the first run (default 1); a new number makes fresh calls")
     return parser.parse_args(argv)
 
 

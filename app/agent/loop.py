@@ -28,6 +28,8 @@ class Provider:
     model: str
     input_per_million: float
     output_per_million: float
+    # Price of cached input tokens; None prices them at input_per_million (docs/specs/prompt-caching.md)
+    cached_input_per_million: float | None = None
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,7 @@ class Step:
     seconds: float
     arguments: dict | None = None  # tool steps: parsed arguments, when they parsed
     detail: str = ""
+    cached_tokens: int | None = None  # ok model steps: cached prompt tokens (docs/specs/prompt-caching.md)
 
 
 @dataclass(frozen=True)

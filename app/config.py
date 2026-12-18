@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     # Groq Developer tier prices for the answer model, USD per million tokens
     input_per_million: float = 0.15
     output_per_million: float = 0.60
+    # Groq's price for cached input tokens, half of input_per_million (docs/specs/prompt-caching.md)
+    cached_input_per_million: float = 0.075
 
 
 settings = Settings()

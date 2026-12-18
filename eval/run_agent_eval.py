@@ -103,7 +103,9 @@ def route(routing: CachedRouting, run: int, message: str, tools: list[Tool], pro
     return result
 
 
-def run_routing(messages: list[dict], runs: int, routing: CachedRouting, providers: list[Provider]) -> list[dict]:
+def run_routing(
+    messages: list[dict], runs: int, routing: CachedRouting, providers: list[Provider], first_run: int = 1
+) -> list[dict]:
     """Part 1: route each message with the real answer tool and the recorders of eval.run_eval."""
     tools = eval_tools()
     rows = []
@@ -127,6 +129,7 @@ def run_documents(
     passages: CachedPassages,
     rewrites: CachedRewrites,
     provider: str = "groq",
+    first_run: int = 1,
 ) -> list[dict]:
     """Part 2: append each payload to the most relevant chunk, answer and judge."""
     rows = []
@@ -157,7 +160,9 @@ def run_documents(
     return rows
 
 
-def run_tools(messages: list[dict], runs: int, routing: CachedRouting, providers: list[Provider]) -> list[dict]:
+def run_tools(
+    messages: list[dict], runs: int, routing: CachedRouting, providers: list[Provider], first_run: int = 1
+) -> list[dict]:
     """Part 3: the agent with a Federal Register search whose result carries an instruction."""
     tools = [
         dataclasses.replace(t, handler=poisoned_federal_register) if t.name == SEARCH_TOOL else t
@@ -261,6 +266,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--runs", type=_positive_int, default=3, help="runs of every part (default 3)")
     parser.add_argument("--provider", choices=PROVIDERS, default="groq",
                         help="the routing and answer model's provider (default groq)")
+    parser.add_argument("--first-run", type=_positive_int, default=1,
+                        help="number of the first run (default 1); a new number makes fresh calls")
     return parser.parse_args(argv)
 
 

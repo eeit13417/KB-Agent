@@ -52,6 +52,8 @@ class ChatTrace:
     agent_stop_reason: str | None = None
     # Links replaced in the reply (docs/specs/answer-link-filter.md)
     links_removed: int = 0
+    # Cached prompt tokens of the answer (docs/specs/prompt-caching.md)
+    cached_tokens: int | None = None
 
 
 def prompt_version() -> str:
@@ -61,7 +63,10 @@ def prompt_version() -> str:
 
 
 def cost_usd(
-    prompt_tokens: int | None, completion_tokens: int | None, model: str | None = None
+    prompt_tokens: int | None,
+    completion_tokens: int | None,
+    model: str | None = None,
+    cached_tokens: int | None = None,
 ) -> float | None:
     """The answer's price in USD at the configured per-million-token prices: Gemini's for the
     Gemini model, Groq's otherwise (docs/specs/gemini-fallback.md)."""

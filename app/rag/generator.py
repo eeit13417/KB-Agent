@@ -56,6 +56,8 @@ class AnswerStats:
     queue_seconds: float | None = None
     # The model that gave the answer (docs/specs/gemini-fallback.md)
     model: str | None = None
+    # Cached prompt tokens of the answer (docs/specs/prompt-caching.md)
+    cached_tokens: int | None = None
 
 
 def stream_answer(
