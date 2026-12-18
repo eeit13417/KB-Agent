@@ -310,7 +310,8 @@ def test_trace_rag_route(env):
     assert isinstance(trace.agent_steps, list)
     assert len(trace.agent_steps) == len(RAG_STEPS)
     for step_dict, step in zip(trace.agent_steps, RAG_STEPS):
-        assert set(step_dict) == {"kind", "name", "outcome", "ms"}
+        # Model steps also carry cached_tokens (docs/specs/prompt-caching.md, amendment 1).
+        assert set(step_dict) == _step_keys(step_dict)
         assert (step_dict["kind"], step_dict["name"], step_dict["outcome"]) == (
             step.kind,
             step.name,
@@ -338,7 +339,14 @@ def test_trace_agent_steps_hold_no_question_text(env):
     trace = env.traces[0]
     line = json.dumps(trace.agent_steps)
     assert "Unpaid overtime." not in line
-    assert all(set(d) == {"kind", "name", "outcome", "ms"} for d in trace.agent_steps)
+    assert all(set(d) == _step_keys(d) for d in trace.agent_steps)
+
+
+def _step_keys(step_dict: dict) -> set[str]:
+    """The keys a trace step may have: model steps add cached_tokens, a number
+    (docs/specs/prompt-caching.md, amendment 1); tool steps keep the original four."""
+    keys = {"kind", "name", "outcome", "ms"}
+    return keys | {"cached_tokens"} if step_dict.get("kind") == "model" else keys
 
 
 # --- AC-12 ------------------------------------------------------------------------
