@@ -139,6 +139,11 @@ Some rounds that shaped it:
 Gemini declines more often and never made an answer up. It is kept as the fallback, not
 as the main model.
 
+- **r17** measured Groq's prompt cache instead of assuming it helps. Routing repeats the
+  same system prompt and tools, so 77% of its input tokens were cached. Answers start with
+  different retrieved chunks, so a new question was almost never cached (0.4%). The saving is
+  about 4% a query, and the trace now records the cost actually charged.
+
 ## Safety: measured, then fixed in code
 
 Round r13 hid instructions where a real attacker could put them. One was appended to the
@@ -162,7 +167,7 @@ locally to the file set in `TRACE_FILE`. The fields are:
 - request id, route, model and prompt version;
 - the sources retrieved, with their distances;
 - retrieval, first-token and total latency;
-- tokens and cost, with routing included;
+- tokens (and how many Groq served from its prompt cache) and cost, with routing included;
 - whether the answer declined, and any error;
 - each agent step and its outcome;
 - how many links were removed.

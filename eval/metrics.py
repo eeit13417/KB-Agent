@@ -53,11 +53,20 @@ def percentile(values: list[float], p: float) -> float:
 
 
 def query_cost(
-    prompt_tokens: int, completion_tokens: int, input_per_million: float, output_per_million: float
+    prompt_tokens: int,
+    completion_tokens: int,
+    input_per_million: float,
+    output_per_million: float,
+    cached_tokens: int = 0,
+    cached_input_per_million: float | None = None,
 ) -> float:
-    """Cost of one query in US dollars."""
+    """Cost of one query in US dollars. Cached prompt tokens are priced at
+    cached_input_per_million, or in full when it is None (docs/specs/prompt-caching.md)."""
+    cached = min(cached_tokens or 0, prompt_tokens)
+    cached_price = input_per_million if cached_input_per_million is None else cached_input_per_million
     return (
-        prompt_tokens * input_per_million / 1_000_000
+        (prompt_tokens - cached) * input_per_million / 1_000_000
+        + cached * cached_price / 1_000_000
         + completion_tokens * output_per_million / 1_000_000
     )
 

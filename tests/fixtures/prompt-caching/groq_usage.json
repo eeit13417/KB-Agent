@@ -1,0 +1,5 @@
+{
+  "_source": "Groq responses for openai/gpt-oss-120b, probe of 2026-12-18 (docs/specs/prompt-caching.md). Usage objects as returned by the groq SDK's model_dump(), unchanged.",
+  "cached": {"completion_tokens": 20, "prompt_tokens": 2362, "total_tokens": 2382, "completion_time": 0.042084778, "completion_tokens_details": {"reasoning_tokens": 18}, "prompt_time": 0.005011763, "prompt_tokens_details": {"cached_tokens": 2304}, "queue_time": 0.006566533, "total_time": 0.047096541},
+  "not_cached": {"completion_tokens": 20, "prompt_tokens": 2362, "total_tokens": 2382, "completion_time": 0.041175723, "completion_tokens_details": {"reasoning_tokens": 18}, "prompt_time": 0.111297585, "prompt_tokens_details": null, "queue_time": 0.006265756, "total_time": 0.152473308}
+}

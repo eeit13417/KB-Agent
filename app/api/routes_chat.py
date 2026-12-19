@@ -54,11 +54,15 @@ def _ms(seconds: float) -> int:
 
 
 def _agent_steps(route: Route) -> list[dict]:
-    # No arguments, so no question text in the trace.
-    return [
-        {"kind": s.kind, "name": s.name, "outcome": s.outcome, "ms": _ms(s.seconds)}
-        for s in route.result.steps
-    ]
+    # No arguments, so no question text in the trace. Model steps carry their cached prompt
+    # tokens; tool steps have no such key (docs/specs/prompt-caching.md).
+    steps = []
+    for s in route.result.steps:
+        entry = {"kind": s.kind, "name": s.name, "outcome": s.outcome, "ms": _ms(s.seconds)}
+        if s.kind == "model":
+            entry["cached_tokens"] = s.cached_tokens
+        steps.append(entry)
+    return steps
 
 
 def _utc_timestamp(at: datetime) -> str:
@@ -164,7 +168,9 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             prompt_tokens=stats.prompt_tokens,
             completion_tokens=stats.completion_tokens,
             llm_queue_ms=None if stats.queue_seconds is None else _ms(stats.queue_seconds),
-            cost_usd=cost_usd(stats.prompt_tokens, stats.completion_tokens, model=stats.model),
+            cost_usd=cost_usd(
+                stats.prompt_tokens, stats.completion_tokens, model=stats.model, cached_tokens=stats.cached_tokens
+            ),
             declined=answer == NO_ANSWER,
             answer_chars=len(answer),
             error=error,
@@ -177,6 +183,7 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             agent_steps=agent_steps,
             agent_stop_reason=route.result.stop_reason,
             links_removed=links_removed,
+            cached_tokens=stats.cached_tokens,
         )
 
     hidden_steps = [
@@ -227,7 +234,9 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             # One trace per request, however the stream ended; write_trace never raises.
             write_trace(build_trace("".join(parts), first_token_ms, stats, error, links.removed))
             # Without token counts the reserved cost stands, so stopping early is never free.
-            cost = cost_usd(stats.prompt_tokens, stats.completion_tokens, model=stats.model)
+            cost = cost_usd(
+                stats.prompt_tokens, stats.completion_tokens, model=stats.model, cached_tokens=stats.cached_tokens
+            )
             if cost is not None:
                 settle(record_id, cost + routing_cost)
 

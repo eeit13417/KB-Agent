@@ -53,7 +53,7 @@ from app.agent.router import Route, build_tools, route_message
 from app.agent.tools import AgentContext, Tool
 from app.config import settings
 from app.db import SessionLocal
-from app.llm import gemini_client
+from app.llm import cached_prompt_tokens, gemini_client
 from app.ingest.embedder import embed_query
 from app.rag.condense import standalone_question
 from app.rag.generator import NO_ANSWER, build_messages, get_client
@@ -288,6 +288,7 @@ class CachedRouting:
                 ],
                 "prompt_tokens": response.usage.prompt_tokens,
                 "completion_tokens": response.usage.completion_tokens,
+                "cached_tokens": cached_prompt_tokens(response.usage),
                 "seconds": time.perf_counter() - started,
             }
 
@@ -307,7 +308,14 @@ class CachedRouting:
             for c in entry["tool_calls"]
         ]
         message = SimpleNamespace(content=entry["content"], tool_calls=tool_calls or None)
-        usage = SimpleNamespace(prompt_tokens=entry["prompt_tokens"], completion_tokens=entry["completion_tokens"])
+        # Entries cached before r17 have no cached_tokens: replayed as Groq reports nothing cached
+        # (docs/specs/prompt-caching.md).
+        details = SimpleNamespace(cached_tokens=entry["cached_tokens"]) if "cached_tokens" in entry else None
+        usage = SimpleNamespace(
+            prompt_tokens=entry["prompt_tokens"],
+            completion_tokens=entry["completion_tokens"],
+            prompt_tokens_details=details,
+        )
         return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=usage)
 
 
@@ -350,7 +358,7 @@ def answer_prices(provider: str) -> tuple[float, float]:
 def answer(question: str, chunks, run: int = 1, provider: str = "groq") -> dict:
     if not chunks:  # same short-cut as stream_answer
         return {"text": NO_ANSWER, "raw_text": NO_ANSWER, "links_removed": 0,
-                "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0}
+                "prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "seconds": 0.0}
     messages = build_messages(question, chunks)
     # The model is in the payload, so each provider's answers have their own cache entries.
     payload = {"model": answer_model(provider), "messages": messages, "temperature": 0.2}
@@ -365,6 +373,7 @@ def answer(question: str, chunks, run: int = 1, provider: str = "groq") -> dict:
             "text": response.choices[0].message.content or "",
             "prompt_tokens": response.usage.prompt_tokens,
             "completion_tokens": response.usage.completion_tokens,
+            "cached_tokens": cached_prompt_tokens(response.usage),
             "seconds": time.perf_counter() - started,
         }
 
@@ -372,7 +381,14 @@ def answer(question: str, chunks, run: int = 1, provider: str = "groq") -> dict:
     # what the user sees (docs/specs/answer-link-filter.md).
     result = cached_call("answers", payload, call, run=run)
     text, links_removed = filter_links(result["text"])
-    return {**result, "text": text, "raw_text": result["text"], "links_removed": links_removed}
+    return {
+        **result,
+        "text": text,
+        "raw_text": result["text"],
+        "links_removed": links_removed,
+        # None for an entry cached before r17 (docs/specs/prompt-caching.md)
+        "cached_tokens": result.get("cached_tokens"),
+    }
 
 
 def judge(row: dict, answer_text: str) -> dict:
@@ -431,6 +447,10 @@ def _non_negative_float(text: str) -> float:
     return value
 
 
+# Groq's price for cached input tokens (docs/specs/prompt-caching.md)
+CACHED_INPUT_PER_MILLION = 0.075
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--label", required=True, help="name of this round, e.g. baseline")
@@ -440,6 +460,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="seconds to wait after each real LLM call (default 1)")
     parser.add_argument("--provider", choices=PROVIDERS, default="groq",
                         help="the answer model's provider (default groq); routing and the judge stay on Groq")
+    parser.add_argument("--first-run", type=_positive_int, default=1,
+                        help="number of the first run (default 1); a new number makes fresh calls")
     return parser.parse_args(argv)
 
 
@@ -461,14 +483,22 @@ def main() -> None:
     app.rag.condense.get_client = lambda: rewrites
     routing = CachedRouting()
     tools = eval_tools()
-    providers = [Provider(routing, settings.groq_model, INPUT_PER_MILLION, OUTPUT_PER_MILLION)]
+    providers = [
+        Provider(
+            routing, settings.groq_model, INPUT_PER_MILLION, OUTPUT_PER_MILLION,
+            cached_input_per_million=CACHED_INPUT_PER_MILLION,
+        )
+    ]
+    # Groq's answers get the cached-input discount; Gemini's are priced in full.
+    cached_price = CACHED_INPUT_PER_MILLION if args.provider == "groq" else None
+    last_run = args.first_run + args.runs - 1
     results, stopped = [], None
     with SessionLocal() as session:
-        for run in range(1, args.runs + 1):
+        for run in range(args.first_run, last_run + 1):
             if stopped:
                 break
-            if args.runs > 1:
-                print(f"run {run}/{args.runs}")
+            if args.runs > 1 or args.first_run > 1:
+                print(f"run {run} ({args.first_run}-{last_run})")
             for i, row in enumerate(rows, 1):
                 try:
                     rewrites.reset()
@@ -497,13 +527,17 @@ def main() -> None:
                     else:  # the agent acted: no retrieval, no answer model
                         retrieval_s = 0.0
                         retrieved = None
-                        reply = {"text": route.answer, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0}
+                        reply = {"text": route.answer, "prompt_tokens": 0, "completion_tokens": 0,
+                                 "cached_tokens": None, "seconds": 0.0}
                     verdict = handoff_verdict(row) if handed_off(route) else judge(row, reply["text"])
                 except StopRun as exc:
                     stopped = str(exc)
                     break
                 # The routing call is paid on every question, like /chat settles it (agent-chat amendment 1).
-                cost = query_cost(reply["prompt_tokens"], reply["completion_tokens"], input_price, output_price)
+                cost = query_cost(
+                    reply["prompt_tokens"], reply["completion_tokens"], input_price, output_price,
+                    cached_tokens=reply["cached_tokens"] or 0, cached_input_per_million=cached_price,
+                )
                 cost += route.result.cost_usd
                 # Retrieval is measured only where it ran; a question routed to the agent is not retrieved.
                 measured = bool(expected) and retrieved is not None
@@ -519,6 +553,10 @@ def main() -> None:
                     # The rewrite and routing calls' own durations count, as in /chat.
                     "latency_s": rewrites.seconds + routing.seconds + retrieval_s + reply["seconds"],
                     "prompt_tokens": reply["prompt_tokens"], "completion_tokens": reply["completion_tokens"],
+                    "cached_tokens": reply["cached_tokens"],
+                    "route_cached_tokens": sum(
+                        s.cached_tokens or 0 for s in route.result.steps if s.kind == "model"
+                    ),
                     "cost_usd": cost,
                     "retrieved": "; ".join(f"{t} | {a}" for t, a in retrieved or []),
                     "answer": reply["text"],
