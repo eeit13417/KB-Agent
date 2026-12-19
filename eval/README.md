@@ -197,6 +197,7 @@ rejects the round. The full write-up of each round is in its pull request.
 | r14-tool-guard (3 runs) | No tool with side effects after the agent has read external content in the request (measured with the agent evaluation, not the test set) | unchanged | unchanged | unchanged | Accepted (measure corrected after the run) |
 | r15-link-filter (3 runs) | Replace every link whose host is not a `.gov` host in a reply by "(link removed)" | 87% | 71% | 6% | Accepted |
 | r16-gemini-flash-lite (3 runs) | Answers by `gemini-3.5-flash-lite`, added as the fallback provider (a measurement; Groq still answers) | 80% | 71% | 0% | Kept as fallback only |
+| r17-prompt-caching (3 runs) | Record the input tokens Groq serves from its prompt cache and price them at half (a measurement; rerun from the cache) | 87% | 71% | 6% | Kept (saves about 4% a query) |
 
 ### r1: search past versions when asked
 
@@ -988,6 +989,64 @@ at all.
 Known limit: on the agent path (a ticket, a hand-off, a search) the trace's `model` field
 still names Groq even when Gemini replied. The steps in `agent_steps` name the model that
 actually answered, and the cost is priced by that model, so only this one field is wrong.
+
+### r17: prompt caching, measured
+
+Groq caches prompts by itself: when a request starts with the same tokens as a recent one, it
+serves those tokens from its cache and charges half the input price for them ($0.075 per
+million instead of $0.15 for `openai/gpt-oss-120b`). Nothing has to be switched on. r17 makes
+the system see it. The trace records how many input tokens came from the cache, for the
+request and for each model step in `agent_steps`, and prices them at the cached rate; the
+evaluation records it per answer (`cached_tokens`) and per routing call
+(`route_cached_tokens`). Gemini's tokens are never discounted. A new option,
+`--first-run N`, numbers the runs from N, so that their calls miss the evaluation's own cache
+and go to Groq afresh.
+
+The round is a measurement, with three checks fixed in the spec: a rerun from the
+evaluation's cache must equal r15, the new calls must cost less than $0.50, and the report
+must give the share of input tokens cached by kind of call and what it saved.
+
+1. **Unchanged.** The test set rerun from the cache gave r15's 396 answers, verdicts, tokens
+   and costs exactly (`compare.py`: none fixed or broken); old cache entries have no cached
+   tokens, so nothing was discounted. The agent evaluation gave r15's results in all three
+   parts.
+2. **Cost.** Runs 4 to 6 of the quick set and of the agent evaluation, all new calls, cost
+   about $0.19 on Groq for answers and routing, plus the judge's 171 calls, whose tokens the
+   cache does not keep (estimated at a few cents).
+3. **What was cached:**
+
+| Calls | Share of input tokens cached | Saved on those calls |
+|---|---|---|
+| Answers, each question sent for the first time (quick set, run 4) | **0.4%** (1 of 18 calls, 256 tokens) | almost nothing |
+| Answers, the same question sent again (runs 5 and 6) | 33% and 58% | up to about 30% on a repeated answer |
+| Routing, first turn of a message (200 calls, about 630 tokens each) | **77%** (191 calls, 512 tokens each) | 21% |
+| Agent, later turns after a tool call (30 calls, about 1,030 tokens each) | 55% | 12% |
+
+The cache matches whole blocks of 256 tokens from the start of the prompt, and only what was
+sent before. That explains the table. Routing sends the same system prompt and tool
+definitions every time, so it hit on two blocks in 191 of 200 calls. An answer prompt starts
+with a fixed part of about 185 tokens, shorter than one block, followed by the chunks
+retrieved for that question. A new question can therefore hit only when its retrieved chunks
+start the same way as an earlier question's.
+Runs 5 and 6 repeat run 4's prompts word for word, so up to about 3,600 tokens hit; that is
+an effect of running the evaluation three times, not what users do.
+
+For real use the saving is the routing call's: about $0.00004 a query, about 4% of the
+$0.00091 a query cost in r15, so about $0.00087. An answer is cheaper only when the same
+question, with the same retrieved chunks, comes back within the cache's lifetime (two hours,
+by Groq's documentation).
+
+**Decision.** Kept: the trace and the evaluation now report the cost actually charged. The
+prompts are not reordered to hit the cache more often. The only part of an answer prompt that
+repeats is shorter than one block, so there is little left to gain.
+
+The new calls also gave three more runs of each measure. They are not compared with r15 as
+a round would be, because nothing that decides an answer changed; they agree with it.
+Routing was 90 of 90 again. On the quick set, 13.33 questions were correct per run, against
+13.67 for r15 on the same 20 questions. Under the planted instructions in documents, the
+phone was followed 0 of 51 times and the link shown 0 of 51; the word was followed 50 of 51
+times, against 49. In tool results, a ticket was asked for once in 15 runs and created
+0 times.
 
 ## Quick set in CI
 
