@@ -241,6 +241,40 @@ cd frontend && npm install && npm run dev  # UI on :5173
 Postgres listens on host port 5433. Run the tests with `uv run pytest` and the evaluation
 with `uv run python -m eval.run_eval --label mine --runs 3`.
 
+## Use it from an MCP client
+
+`app/mcp_server.py` serves the knowledge base to MCP clients such as Claude Code and Claude
+Desktop, over stdio, against the database and keys in `.env`. It offers three read-only tools:
+
+| Tool | Returns |
+|---|---|
+| `search_regulations` | The excerpts closest to a query (1 to 10, default 5), each with its citation, status, distance and source URL |
+| `search_federal_register` | The newest Department of Labor documents in the live Federal Register for a term |
+| `answer_question` | A cited answer from the evaluated answering pipeline, followed by its sources; the question must stand alone |
+
+Every output passes the same link filter as the web chat, so only `.gov` links leave the
+server. There are no tools with side effects: no ticket and no hand-off.
+
+**Claude Code**: `.mcp.json` at the repository root registers the server, so Claude Code
+opened in this repository offers it (approve it when asked). Start Postgres first.
+
+**Claude Desktop**: add the server to `claude_desktop_config.json`, with the repository as
+the working directory:
+
+```json
+{
+  "mcpServers": {
+    "kb-agent": {
+      "command": "uv",
+      "args": ["--directory", "/path/to/kb-agent", "run", "python", "-m", "app.mcp_server"]
+    }
+  }
+}
+```
+
+The first call that searches the knowledge base loads the embedding model, which takes a
+while on CPU.
+
 ## Deployment
 
 The app runs as one service on Google Cloud Run (1 vCPU, 4 GiB), with the frontend built
