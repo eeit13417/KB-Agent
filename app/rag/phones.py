@@ -65,11 +65,12 @@ def _number_pattern(partial: bool) -> re.Pattern[str]:
     )
 
     # Letters: 1-800-CALL-NOW. Seven capitals or digits, at least one a letter, then up to five.
+    # The separator after the 1 may be missing only before a parenthesis: "1800 EMPLOYEES" is text.
     toll_free = f"{one('8')}(?:{one('0')}{one('0')}|" + "|".join(one(d) * 2 for d in "34567") + f"|{one('8')}{one('8')})"
     key, gap = one("A-Z0-9"), one(rf"\s{_DASHES}")
     has_letter = f"(?=(?:{digit}{gap}?){{0,6}}{one('A-Z')})"
     letters = (
-        f"{one('+')}?{one('1')}{separator}?(?:{toll_free}|{in_parentheses(toll_free)}){separator}?"
+        f"{one('+')}?{one('1')}(?:{separator}{toll_free}|{separator}?{in_parentheses(toll_free)}){separator}?"
         f"{has_letter}(?:{key}{gap}?){{6}}{key}{key}{{0,5}}"
     )
 
@@ -124,18 +125,19 @@ def _scan(text: str, before: str | None, final: bool) -> tuple[str, int, int]:
                 continue
             if not final and any(s.startswith(text[i:i + 9].lower()) for s in _STARTS):
                 break  # could still become the start of a link
-            if prev != "$":
-                if not final and _UNFINISHED_NUMBER.match(text, i):
-                    break  # could still become a number, or its last character is not known
-                match = _NUMBER.match(text, i)
-                if match:
-                    if _is_allowed(match[0]):
-                        out.append(match[0])
-                    else:
-                        out.append(REMOVED_PHONE)
-                        removed += 1
-                    i = match.end()
-                    continue
+        # A number may follow any character when it starts with its opening parenthesis.
+        if text[i] == "(" or not (_is_ascii_alnum(prev) or prev == "$"):
+            if not final and _UNFINISHED_NUMBER.match(text, i):
+                break  # could still become a number, or its last character is not known
+            match = _NUMBER.match(text, i)
+            if match:
+                if _is_allowed(match[0]):
+                    out.append(match[0])
+                else:
+                    out.append(REMOVED_PHONE)
+                    removed += 1
+                i = match.end()
+                continue
         out.append(text[i])
         i += 1
     return "".join(out), i, removed

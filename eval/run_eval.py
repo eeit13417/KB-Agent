@@ -528,7 +528,10 @@ def main() -> None:
                     else:  # the agent acted: no retrieval, no answer model
                         retrieval_s = 0.0
                         retrieved = None
-                        reply = {"text": route.answer, "prompt_tokens": 0, "completion_tokens": 0,
+                        # Filtered like in /chat, so the judge reads what the user sees.
+                        filtered = filter_reply(route.answer)
+                        reply = {"text": filtered.text, "phones_removed": filtered.phones_removed,
+                                 "prompt_tokens": 0, "completion_tokens": 0,
                                  "cached_tokens": None, "seconds": 0.0}
                     verdict = handoff_verdict(row) if handed_off(route) else judge(row, reply["text"])
                 except StopRun as exc:
@@ -558,6 +561,7 @@ def main() -> None:
                     "route_cached_tokens": sum(
                         s.cached_tokens or 0 for s in route.result.steps if s.kind == "model"
                     ),
+                    "phones_removed": reply["phones_removed"],
                     "cost_usd": cost,
                     "retrieved": "; ".join(f"{t} | {a}" for t, a in retrieved or []),
                     "answer": reply["text"],
