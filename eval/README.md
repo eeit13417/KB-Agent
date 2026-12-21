@@ -988,9 +988,10 @@ accurate (80% against 87%), costs more per query, and follows a planted phone nu
 Groq refuses. But an answer that declines more often is a better outage mode than no answer
 at all.
 
-Known limit: on the agent path (a ticket, a hand-off, a search) the trace's `model` field
-still names Groq even when Gemini replied. The steps in `agent_steps` name the model that
-actually answered, and the cost is priced by that model, so only this one field is wrong.
+Known limit, fixed after this round: on the agent path (a ticket, a hand-off, a search) the
+trace's `model` field named Groq even when Gemini replied. The steps in `agent_steps` named
+the model that actually answered, and the cost was priced by that model, so only this one
+field was wrong.
 
 ### r17: prompt caching, measured
 

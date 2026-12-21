@@ -199,7 +199,7 @@ Pull request descriptions say which work an AI agent wrote, along with the chang
 results. The specs are private working notes and are not in the repository.
 
 `main` is protected, and every change goes through a pull request. CI runs:
-- the backend tests (800);
+- the backend tests (more than 800);
 - the frontend build;
 - for changes to `app/`, `eval/` or `data/`, the 20-question quick set against a dump of
   the knowledge base. It reports in the job summary and does not block the merge.
@@ -299,8 +299,6 @@ that loads the embedding model, which takes about 40 to 50 seconds.
 - Two hidden instructions are still followed (see Safety).
 - The live site has no Gemini key yet, so it has no fallback if Groq fails. A filter for
   planted phone numbers should come first, because Gemini followed one (see Safety).
-- On the agent path, the trace's `model` field names Groq even when Gemini replied. The
-  steps and the cost are correct.
 
 ## Repository layout
 
