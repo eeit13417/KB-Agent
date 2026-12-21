@@ -19,13 +19,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install uv and Python 3.12
-        uses: astral-sh/setup-uv@v6
+        # setup-uv has no major tags since v8, so the full version is named.
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
           enable-cache: true
+          # Off by default since v9; unpruned, torch would fill the repository's cache quota.
+          prune-cache: true
 
       # --locked fails if uv.lock no longer matches pyproject.toml.
       # On Linux, pyproject.toml pulls the CPU build of torch.
@@ -44,9 +47,9 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: npm
