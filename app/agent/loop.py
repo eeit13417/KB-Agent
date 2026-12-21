@@ -51,6 +51,15 @@ class AgentResult:
     steps: list[Step]
     cost_usd: float
 
+    @property
+    def reply_model(self) -> str | None:
+        """The model of the last model call that worked, which wrote the reply when
+        stop_reason is "answer"; None when none worked (docs/specs/agent-trace-model.md)."""
+        for step in reversed(self.steps):
+            if step.kind == "model" and step.outcome == "ok":
+                return step.name
+        return None
+
 
 STOPPED_ANSWER = "I couldn't finish this request. Please try again, or ask to talk to a person."
 

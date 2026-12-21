@@ -277,7 +277,8 @@ def _agent_response(
             include_history=search_scope(query).include_history,
             about_rulemaking=about_rulemaking(query),
             sources=[],
-            model=settings.groq_model,
+            # The model that replied: Gemini when Groq failed (docs/specs/agent-trace-model.md).
+            model=route.result.reply_model or settings.groq_model,
             prompt_version=prompt_version(),
             top_k=settings.top_k,
             retrieval_ms=0,
