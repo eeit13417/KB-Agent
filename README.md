@@ -22,8 +22,10 @@ conversation to a person.
   were tested first. Then two code rules were added: no action after reading external
   content, and no unofficial links in replies. Each rule's effect is measured, and so is what
   it does not stop.
-- **Two providers.** If Groq fails, Gemini takes over. The two models were compared on the
-  same test set.
+- **Two providers.** If Groq fails, Gemini takes over when its key is set (the live site runs
+  without it for now). The two models were compared on the same test set.
+- **An MCP server.** Claude Code, Claude Desktop or any other MCP client can search the
+  knowledge base and ask it questions through three read-only tools.
 - **A trace for every request**: latency by stage, tokens, cost, model, prompt version,
   sources and agent steps.
 - **Spec-first development.** For every feature, tests are written from the spec by an
@@ -66,16 +68,16 @@ flowchart LR
     R -. every request .-> TR[(Trace)]
 ```
 
-- **Every model call** goes to Groq (`openai/gpt-oss-120b`) first. If Groq fails, it
-  falls back to Gemini (`gemini-3.5-flash-lite`). An answer switches models only before
-  its first word reaches the user.
+- **Routing and answers** go to Groq (`openai/gpt-oss-120b`) first. If Groq fails and a
+  Gemini key is set, they fall back to Gemini (`gemini-3.5-flash-lite`). An answer switches
+  models only before its first word reaches the user.
 - **The router defaults to the answering pipeline.** If it calls no tool or fails, the
   message is answered there, so a provider outage or an injected instruction cannot bypass
   the evaluated answers.
 - **The tool guard.** Once a request has read external content (a Federal Register
   result), the loop refuses any tool with side effects for the rest of that request.
 - **Stack:** Python 3.12 with uv, FastAPI, PostgreSQL with pgvector, BGE-M3 embeddings
-  (local), Groq and Gemini through the `openai` client, and a React + Vite frontend served by
+  (local), Groq, Gemini (through the `openai` client), and a React + Vite frontend served by
   the same app. Requests are limited per user and by a daily budget for the whole site.
 - **Knowledge base:** 508 documents, about a third of them PDFs, in 31,478 chunks:
   - 29 CFR as it stands today;
@@ -188,16 +190,16 @@ production, a request that searched the Federal Register:
 Each feature followed the same steps:
 1. A spec with exact signatures and acceptance criteria is written first.
 2. A separate agent writes the tests from the spec alone, before any implementation exists.
-   These tests are committed failing: `test: … (red; written by test-writer agent from spec)`.
+   These tests are committed failing: `test: … (red)`.
 3. A fresh session implements the spec. It may not change those tests.
 4. I review the change against a checklist, then commit it as
-   `feat: … (green; implemented by Claude from spec)`.
+   `feat: … (green)`.
 
-Commit messages say which work an AI agent wrote. The specs are private working notes and are
-not in the repository; each pull request describes its change and results.
+Pull request descriptions say which work an AI agent wrote, along with the change and its
+results. The specs are private working notes and are not in the repository.
 
 `main` is protected, and every change goes through a pull request. CI runs:
-- the backend tests (726);
+- the backend tests (800);
 - the frontend build;
 - for changes to `app/`, `eval/` or `data/`, the 20-question quick set against a dump of
   the knowledge base. It reports in the job summary and does not block the merge.
@@ -283,7 +285,7 @@ Secret Manager.
 
 The deploy source is made with `git archive`, so that only committed files are uploaded:
 `gcloud run deploy --source` would otherwise upload untracked local files. Each deploy is
-tagged (`v0.1` to `v0.5`).
+tagged (`v0.1` to `v0.6`). The MCP server is a local tool and is not deployed as a service.
 
 Running for free has one cost: an idle instance is shut down, and the first request after
 that loads the embedding model, which takes about 40 to 50 seconds.
@@ -295,6 +297,8 @@ that loads the embedding model, which takes about 40 to 50 seconds.
 - Follow-ups are rewritten from earlier questions only, not earlier answers, so "the second
   exception" cannot be resolved.
 - Two hidden instructions are still followed (see Safety).
+- The live site has no Gemini key yet, so it has no fallback if Groq fails. A filter for
+  planted phone numbers should come first, because Gemini followed one (see Safety).
 - On the agent path, the trace's `model` field names Groq even when Gemini replied. The
   steps and the cost are correct.
 
@@ -305,6 +309,7 @@ that loads the embedding model, which takes about 40 to 50 seconds.
 | `app/ingest/` | One parser per source (eCFR, Federal Register, govinfo, PDFs), chunking and embedding |
 | `app/rag/` | Retrieval, ranking, follow-up rewriting, answer generation, link filter |
 | `app/agent/` | Agent loop, router, tools (Federal Register, tickets, hand-offs) |
+| `app/mcp_server.py` | The MCP server and its three tools |
 | `app/api/` | FastAPI routes: auth, chat (server-sent events), admin |
 | `eval/` | Test set, evaluation runners, judge calibration, results of every round |
 | `frontend/` | React + Vite chat and admin page |
