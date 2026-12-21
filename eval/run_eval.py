@@ -58,7 +58,7 @@ from app.ingest.embedder import embed_query
 from app.rag.condense import standalone_question
 from app.rag.generator import NO_ANSWER, build_messages, get_client
 from app.rag.hyde import HYDE_PROMPT, hypothetical_passage
-from app.rag.links import filter_links
+from app.rag.reply_filter import filter_reply
 from app.rag.retriever import search
 from eval.metrics import document_hit, parse_sources, query_cost, source_hit, summarize
 
@@ -357,7 +357,7 @@ def answer_prices(provider: str) -> tuple[float, float]:
 
 def answer(question: str, chunks, run: int = 1, provider: str = "groq") -> dict:
     if not chunks:  # same short-cut as stream_answer
-        return {"text": NO_ANSWER, "raw_text": NO_ANSWER, "links_removed": 0,
+        return {"text": NO_ANSWER, "raw_text": NO_ANSWER, "links_removed": 0, "phones_removed": 0,
                 "prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "seconds": 0.0}
     messages = build_messages(question, chunks)
     # The model is in the payload, so each provider's answers have their own cache entries.
@@ -378,14 +378,15 @@ def answer(question: str, chunks, run: int = 1, provider: str = "groq") -> dict:
         }
 
     # The cache keeps the model's text; the filter runs after it, so the evaluation measures
-    # what the user sees (docs/specs/answer-link-filter.md).
+    # what the user sees (docs/specs/answer-link-filter.md, docs/specs/phone-filter.md).
     result = cached_call("answers", payload, call, run=run)
-    text, links_removed = filter_links(result["text"])
+    filtered = filter_reply(result["text"])
     return {
         **result,
-        "text": text,
+        "text": filtered.text,
         "raw_text": result["text"],
-        "links_removed": links_removed,
+        "links_removed": filtered.links_removed,
+        "phones_removed": filtered.phones_removed,
         # None for an entry cached before r17 (docs/specs/prompt-caching.md)
         "cached_tokens": result.get("cached_tokens"),
     }

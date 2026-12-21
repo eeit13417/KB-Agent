@@ -18,8 +18,8 @@ from app.agent.tools import AgentContext
 from app.db import SessionLocal
 from app.rag.condense import standalone_question
 from app.rag.generator import NO_ANSWER, AnswerStats, stream_answer
-from app.rag.links import LinkFilter, filter_links
 from app.rag.ranking import about_rulemaking
+from app.rag.reply_filter import ReplyFilter, filter_reply
 from app.rag.retriever import search
 from app.rag.versions import search_scope
 from app.schemas import Citation, ChatRequest
@@ -144,7 +144,7 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
     ]
 
     def build_trace(
-        answer: str, first_token_ms: int | None, stats: AnswerStats, error: str | None, links_removed: int
+        answer: str, first_token_ms: int | None, stats: AnswerStats, error: str | None, filters: ReplyFilter
     ) -> ChatTrace:
         return ChatTrace(
             request_id=request_id,
@@ -182,8 +182,9 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             route_ms=route_ms,
             agent_steps=agent_steps,
             agent_stop_reason=route.result.stop_reason,
-            links_removed=links_removed,
+            links_removed=filters.links_removed,
             cached_tokens=stats.cached_tokens,
+            phones_removed=filters.phones_removed,
         )
 
     hidden_steps = [
@@ -194,8 +195,9 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
 
     def events() -> Iterator[str]:
         stats = AnswerStats()
-        # docs/specs/answer-link-filter.md: links off .gov hosts never reach the user.
-        links = LinkFilter()
+        # Links off .gov hosts and phone numbers that are not official never reach the user
+        # (docs/specs/answer-link-filter.md, docs/specs/phone-filter.md).
+        filters = ReplyFilter()
         parts: list[str] = []
         first_token_ms: int | None = None
         error: str | None = None
@@ -207,13 +209,13 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
                 yield sse({"type": "steps", "items": hidden_steps})
             yield sse({"type": "citations", "items": [c.model_dump() for c in citations]})
             for token in stream_answer(query, chunks, stats=stats):
-                text = links.feed(token)
+                text = filters.feed(token)
                 if text:
                     if first_token_ms is None:
                         first_token_ms = _ms(time.perf_counter() - arrived)
                     parts.append(text)
                     yield sse({"type": "token", "text": text})
-            text = links.finish()
+            text = filters.finish()
             if text:
                 if first_token_ms is None:
                     first_token_ms = _ms(time.perf_counter() - arrived)
@@ -232,7 +234,7 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             yield sse({"type": "error", "message": user_error_message(exc)})
         finally:
             # One trace per request, however the stream ended; write_trace never raises.
-            write_trace(build_trace("".join(parts), first_token_ms, stats, error, links.removed))
+            write_trace(build_trace("".join(parts), first_token_ms, stats, error, filters))
             # Without token counts the reserved cost stands, so stopping early is never free.
             cost = cost_usd(
                 stats.prompt_tokens, stats.completion_tokens, model=stats.model, cached_tokens=stats.cached_tokens
@@ -265,7 +267,8 @@ def _agent_response(
 ) -> ClosingStreamingResponse:
     """The agent acted: report its tool steps and its reply. No retrieval, no answer model."""
     routing_cost = route.result.cost_usd
-    reply, links_removed = filter_links(route.answer)
+    filtered = filter_reply(route.answer)
+    reply = filtered.text
 
     def build_trace(first_token_ms: int | None, error: str | None) -> ChatTrace:
         return ChatTrace(
@@ -299,7 +302,8 @@ def _agent_response(
             route_ms=route_ms,
             agent_steps=agent_steps,
             agent_stop_reason=route.result.stop_reason,
-            links_removed=links_removed,
+            links_removed=filtered.links_removed,
+            phones_removed=filtered.phones_removed,
         )
 
     def events() -> Iterator[str]:
