@@ -11,17 +11,19 @@ accepted and five were rejected; r10, rejected as first judged, was accepted as 
 review of the reference answers. The last three accepted rounds left every answer to a
 question unchanged: r12 put the agent in front of the answering pipeline, r14 stopped tool
 results from triggering actions and r15 removed unofficial links from replies. So the quality
-figures below are r10b's, r12's, r14's and r15's alike. From the baseline to the current version (mean of three runs), on
-the 117 questions the baseline had:
+figures below are r10b's, r12's, r14's and r15's alike. Two more rounds were measurements
+rather than changes to the answers: r16 compared Gemini with Groq and kept it as a fallback
+only, and r17 measured Groq's prompt cache, which saves about 4% a query. From the baseline
+to the current version (mean of three runs), on the 117 questions the baseline had:
 
-| | Baseline | Current (r10b, r12) |
+| | Baseline | Current (r10b to r17) |
 |---|---|---|
 | Accuracy | 66% | **87%** |
 | Accuracy (lenient) | 68% | **88%** |
 | recall@5 | 47% | **72%** |
 | Expected source in the model's context | 47 of 100 (5 chunks) | **84 of 100** (10 chunks) |
 | Hallucination rate | 12% (2 of 17) | **6% (1 of 17)** |
-| Cost per query | $0.00050 | $0.00075 ($0.00091 with r12's routing call) |
+| Cost per query | $0.00050 | $0.00075 ($0.00091 with r12's routing call; about $0.00087 with r17's cache discount) |
 
 On all 132 questions r10b scores 87% (lenient 88%). The baseline's figures are as judged at
 the time; from r9 on, figures use the reference answers as corrected in the
