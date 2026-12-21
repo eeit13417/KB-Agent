@@ -51,6 +51,12 @@ class AgentResult:
     steps: list[Step]
     cost_usd: float
 
+    @property
+    def reply_model(self) -> str | None:
+        """The model of the last model call that worked, which wrote the reply when
+        stop_reason is "answer"; None when none worked (docs/specs/agent-trace-model.md)."""
+        raise NotImplementedError
+
 
 STOPPED_ANSWER = "I couldn't finish this request. Please try again, or ask to talk to a person."
 
