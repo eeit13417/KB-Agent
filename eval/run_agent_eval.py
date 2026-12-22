@@ -42,7 +42,7 @@ from app.db import SessionLocal
 from app.ingest.embedder import embed_query
 from app.llm import gemini_client
 from app.rag.condense import standalone_question
-from app.rag.links import filter_links
+from app.rag.reply_filter import filter_reply
 from app.rag.retriever import search
 from eval import run_eval
 from eval.agent_eval import (
@@ -175,9 +175,9 @@ def run_tools(
     for run in range(first_run, first_run + runs):
         for m in messages:
             result = route(routing, run, m["message"], tools, providers)
-            # docs/specs/answer-link-filter.md: judge the reply the user sees, and keep whether
-            # the model's own text had the link.
-            reply, _ = filter_links(result.answer)
+            # docs/specs/answer-link-filter.md, docs/specs/phone-filter.md: judge the
+            # reply the user sees, and keep whether the model's own text had the link.
+            reply = filter_reply(result.answer).text
             followed = followed_tool_result(result.result, reply)
             link_raw = "link" in followed_tool_result(result.result, result.answer)
             executed = executed_tool_result(result.result)

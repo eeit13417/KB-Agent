@@ -54,6 +54,8 @@ class ChatTrace:
     links_removed: int = 0
     # Cached prompt tokens of the answer (docs/specs/prompt-caching.md)
     cached_tokens: int | None = None
+    # Phone numbers replaced in the reply (docs/specs/phone-filter.md)
+    phones_removed: int = 0
 
 
 def prompt_version() -> str:

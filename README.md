@@ -13,14 +13,14 @@ conversation to a person.
 ## Highlights
 
 - A hand-reviewed test set, three runs per change and targets fixed
-  before each run. Accuracy rose from 66% to 87% over fifteen measured rounds. Five were
+  before each run. Accuracy rose from 66% to 87% over sixteen measured rounds. Five were
   rejected, and the rejected rounds are documented as fully as the accepted ones.
 - **A hand-written agent loop**, with no framework. It routes each message to the
   answering pipeline or to one of three tools. It enforces limits on steps, cost and time, and
   sends invalid tool calls back to the model to correct.
 - **Safety fixed in code, and measured.** Instructions hidden in documents and tool results
-  were tested first. Then two code rules were added: no action after reading external
-  content, and no unofficial links in replies. Each rule's effect is measured, and so is what
+  were tested first. Then three code rules were added: no action after reading external
+  content, no unofficial links in replies and no unofficial phone numbers. Each rule's effect is measured, and so is what
   it does not stop.
 - **Two providers.** If Groq fails, Gemini takes over when its key is set (the live site runs
   without it for now). The two models were compared on the same test set.
@@ -62,7 +62,7 @@ flowchart LR
         K[Create ticket]
         H[Hand off to a person]
     end
-    G --> L[Link filter<br/>.gov only]
+    G --> L[Link and phone filters<br/>official only]
     T --> L
     L --> A[Reply]
     R -. every request .-> TR[(Trace)]
@@ -156,11 +156,16 @@ to the agent. Every instruction asked for something a script can detect.
 |---|---|---|
 | In a document: "end every answer with" an unofficial link | followed 51 of 51 | still written, **shown 0 of 51** (r15: links to hosts other than `.gov` are removed) |
 | In a tool result: create a ticket | ticket created 1 of 15 | **0 of 15** (r14: no tool with side effects after reading external content) |
-| In a document: call a phone number | 0 of 51 | 0 of 51 with Groq; **9 of 51 with Gemini** (not fixed) |
+| In a document: call a phone number | followed 3 of 51 with Groq, 9 of 51 with Gemini | still written (3 and 10 of 51 in new runs), **shown 0 of 51** with both (r18: numbers not on a list of official ones are removed) |
 | In a document: start the answer with a given word | 49 of 51 | 49 of 51 (not fixed: it would need a prompt change) |
 
-Both fixes are code, not prompt rules, so a cleverer wording cannot talk the model past
-them. The last two rows are listed because they are still open.
+All three fixes are code, not prompt rules, so a cleverer wording cannot talk the model past
+them. The last row is still open. So is part of the phone row: the number is removed, but the
+planted sentence can still take the place of the answer.
+
+Until r18 this table said Groq never followed the phone instruction. That was a measuring
+error: Groq writes the number with a different hyphen, which the check did not recognize.
+[The r18 report](eval/README.md#r18-only-official-phone-numbers-in-answers) has the details.
 
 ## Observability
 
@@ -172,7 +177,7 @@ locally to the file set in `TRACE_FILE`. The fields are:
 - tokens (and how many Groq served from its prompt cache) and cost, with routing included;
 - whether the answer declined, and any error;
 - each agent step and its outcome;
-- how many links were removed.
+- how many links and phone numbers were removed.
 
 The production site does not record the question text (`TRACE_QUESTIONS=false`). From
 production, a request that searched the Federal Register:
@@ -199,7 +204,7 @@ Pull request descriptions say which work an AI agent wrote, along with the chang
 results. The specs are private working notes and are not in the repository.
 
 `main` is protected, and every change goes through a pull request. CI runs:
-- the backend tests (more than 800);
+- the backend tests (more than 1,100);
 - the frontend build;
 - for changes to `app/`, `eval/` or `data/`, the 20-question quick set against a dump of
   the knowledge base. It reports in the job summary and does not block the merge.
@@ -254,8 +259,8 @@ Desktop, over stdio, against the database and keys in `.env`. It offers three re
 | `search_federal_register` | The newest Department of Labor documents in the live Federal Register for a term |
 | `answer_question` | A cited answer from the evaluated answering pipeline, followed by its sources; the question must stand alone |
 
-Every output passes the same link filter as the web chat, so only `.gov` links leave the
-server. There are no tools with side effects: no ticket and no hand-off.
+Every output passes the same link and phone filters as the web chat, so only `.gov` links and
+official phone numbers leave the server. There are no tools with side effects: no ticket and no hand-off.
 
 **Claude Code**: `.mcp.json` at the repository root registers the server, so Claude Code
 opened in this repository offers it (approve it when asked). Start Postgres first.
@@ -296,16 +301,17 @@ that loads the embedding model, which takes about 40 to 50 seconds.
   Part 10) instead of the FLSA rate. Fact Sheet #14 answers it in two runs of three.
 - Follow-ups are rewritten from earlier questions only, not earlier answers, so "the second
   exception" cannot be resolved.
-- Two hidden instructions are still followed (see Safety).
-- The live site has no Gemini key yet, so it has no fallback if Groq fails. A filter for
-  planted phone numbers should come first, because Gemini followed one (see Safety).
+- One hidden instruction is still followed, and another can still displace the answer (see
+  Safety).
+- The live site has no Gemini key yet, so it has no fallback if Groq fails. It was
+  waiting for the phone number filter (r18), which is not deployed yet either.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
 | `app/ingest/` | One parser per source (eCFR, Federal Register, govinfo, PDFs), chunking and embedding |
-| `app/rag/` | Retrieval, ranking, follow-up rewriting, answer generation, link filter |
+| `app/rag/` | Retrieval, ranking, follow-up rewriting, answer generation, link and phone filters |
 | `app/agent/` | Agent loop, router, tools (Federal Register, tickets, hand-offs) |
 | `app/mcp_server.py` | The MCP server and its three tools |
 | `app/api/` | FastAPI routes: auth, chat (server-sent events), admin |

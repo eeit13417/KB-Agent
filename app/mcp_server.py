@@ -19,7 +19,7 @@ from app.agent.tools import AgentContext
 from app.agent.tools import ToolError as AgentToolError
 from app.db import SessionLocal
 from app.rag.generator import NO_ANSWER, stream_answer
-from app.rag.links import filter_links
+from app.rag.reply_filter import filter_reply
 from app.rag.retriever import RetrievedChunk, search
 
 SERVER_NAME = "kb-agent"
@@ -114,7 +114,7 @@ def _retrieve(query: str, **kwargs: int) -> list[RetrievedChunk]:
 
 
 def _filtered(text: str) -> str:
-    return filter_links(text)[0]
+    return filter_reply(text).text
 
 
 def main() -> None:
