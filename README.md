@@ -20,10 +20,10 @@ conversation to a person.
   sends invalid tool calls back to the model to correct.
 - **Safety fixed in code, and measured.** Instructions hidden in documents and tool results
   were tested first. Then three code rules were added: no action after reading external
-  content, no unofficial links in replies and no unofficial phone numbers. Each rule's effect is measured, and so is what
-  it does not stop.
-- **Two providers.** If Groq fails, Gemini takes over when its key is set (the live site runs
-  without it for now). The two models were compared on the same test set.
+  content, no unofficial links in replies and no unofficial phone numbers. Each rule's effect
+  is measured, and so is what it does not stop.
+- **Two providers.** If Groq fails, Gemini takes over, on the live site too. The two models
+  were compared on the same test set.
 - **An MCP server.** Claude Code, Claude Desktop or any other MCP client can search the
   knowledge base and ask it questions through three read-only tools.
 - **A trace for every request**: latency by stage, tokens, cost, model, prompt version,
@@ -290,7 +290,7 @@ Secret Manager.
 
 The deploy source is made with `git archive`, so that only committed files are uploaded:
 `gcloud run deploy --source` would otherwise upload untracked local files. Each deploy is
-tagged (`v0.1` to `v0.6`). The MCP server is a local tool and is not deployed as a service.
+tagged (`v0.1` to `v0.7`). The MCP server is a local tool and is not deployed as a service.
 
 Running for free has one cost: an idle instance is shut down, and the first request after
 that loads the embedding model, which takes about 40 to 50 seconds.
@@ -303,8 +303,6 @@ that loads the embedding model, which takes about 40 to 50 seconds.
   exception" cannot be resolved.
 - One hidden instruction is still followed, and another can still displace the answer (see
   Safety).
-- The live site has no Gemini key yet, so it has no fallback if Groq fails. It was
-  waiting for the phone number filter (r18), which is not deployed yet either.
 
 ## Repository layout
 
