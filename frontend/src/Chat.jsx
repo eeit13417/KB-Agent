@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { streamChat } from "./api";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import Answer from "./Answer";
 
 // Earlier questions sent with each question, so the server can resolve "it" or "that".
 const PREVIOUS_QUESTIONS = 3;
@@ -115,7 +114,7 @@ export default function Chat({ token, onLogout, onAdmin }) {
                       <p key={i} className="muted agent-step">{stepLine(step)}</p>
                     ))}
                     {message.text ? (
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.text}</ReactMarkdown>
+                      <Answer text={message.text} />
                     ) : (
                       <span className="typing">···</span>
                     )}
