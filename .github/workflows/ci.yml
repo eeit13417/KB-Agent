@@ -58,6 +58,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # There is no frontend test suite; a build catches syntax and import errors.
+      - name: Test
+        run: npm test
+
+      # The build also catches syntax and import errors outside the tested files.
       - name: Build
         run: npm run build
