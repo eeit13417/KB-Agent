@@ -921,7 +921,8 @@ Groq, then Gemini. On the RAG path the answer falls back to Gemini only if Groq 
 any text has been streamed; a reply is never switched halfway. Without a `GEMINI_API_KEY`
 nothing changes. The trace records the model that answered and prices its tokens at that
 model's rates ($0.30 and $2.50 per million input and output tokens, against $0.15 and $0.60
-for `openai/gpt-oss-120b`). The production site does not use Gemini yet.
+for `openai/gpt-oss-120b`). The production site did not use Gemini until v0.7, after the
+phone number filter (r18).
 
 The round is a measurement, so it had no quality targets, only three checks: Groq's results
 must be unchanged, the comparison must cost less than $3, and the fallback must work in the
@@ -1198,5 +1199,3 @@ analysis:
    user. An instruction that only changes the wording, such as the PINEAPPLE word, is still
    followed, and a planted sentence can still take the place of the answer (r18). Both would
    need a prompt change (item 3).
-6. **The second provider** (r16) is not enabled on the live site yet. It was waiting for the
-   phone number filter, which r18 adds; it can be enabled once r18 is deployed.
