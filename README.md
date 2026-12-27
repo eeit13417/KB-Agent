@@ -13,7 +13,7 @@ conversation to a person.
 ## Highlights
 
 - A hand-reviewed test set, three runs per change and targets fixed
-  before each run. Accuracy rose from 66% to 87% over sixteen measured rounds. Five were
+  before each run. Accuracy rose from 66% to 87% over seventeen measured rounds. Five were
   rejected, and the rejected rounds are documented as fully as the accepted ones.
 - **A hand-written agent loop**, with no framework. It routes each message to the
   answering pipeline or to one of three tools. It enforces limits on steps, cost and time, and
@@ -145,6 +145,12 @@ as the main model.
   same system prompt and tools, so 77% of its input tokens were cached. Answers start with
   different retrieved chunks, so a new question was almost never cached (0.4%). The saving is
   about 4% a query, and the trace now records the cost actually charged.
+- **r19** fixed a routing mistake seen on the live site. "What is the phone number of the
+  Wage and Hour Division?" had been handed off to a person, although the knowledge base has
+  the number. Two lines of the router prompt changed; six messages were added to the routing
+  set, the live one word for word. Routing stayed at 108 of 108 with Groq. On the test set no
+  verdict changed, but 6 of 396 routes did, all on questions it cannot answer; they were
+  examined one by one before the round was accepted.
 
 ## Safety: measured, then fixed in code
 
