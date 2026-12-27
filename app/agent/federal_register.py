@@ -1,6 +1,6 @@
 """A live search of the Federal Register for the Department of Labor's newest documents.
 
-Spec: docs/specs/agent-loop.md
+Spec: docs/specs/agent-loop.md, docs/specs/fedreg-abstracts.md
 """
 
 from typing import Literal
@@ -76,15 +76,26 @@ def search_federal_register(
     for number, result in enumerate(results, start=1):
         if not isinstance(result, dict) or not isinstance(result.get("title"), str):
             raise ToolBadResponse(f"Federal Register result {number} has no title.")
-        lines.append(
-            f"{number}. {result['title']} ({_field(result, 'type')}, "
+        lines += [
+            "",
+            f"{number}. **{result['title']}** ({_field(result, 'type')}, "
             f"published {_field(result, 'publication_date')}, "
-            f"FR Doc. {_field(result, 'document_number')}) {_field(result, 'html_url')}"
-        )
+            f"FR Doc. {_field(result, 'document_number')})",
+            "",
+            f"   {_abstract(result)}",
+            "",
+            f"   {_field(result, 'html_url')}",
+        ]
+    lines += [
+        "",
+        "Each summary is the document's official abstract, unedited. The search matches the "
+        f'full text, so a document may mention "{args.term}" only in passing.',
+    ]
     return "\n".join(lines)
 
 
-_FIELDS = ("title", "type", "publication_date", "document_number", "html_url")
+_FIELDS = ("title", "type", "publication_date", "document_number", "html_url", "abstract")
+_NO_ABSTRACT = "No abstract was published."
 _TYPE_CODES = {"rule": "RULE", "proposed_rule": "PRORULE"}
 
 
@@ -104,6 +115,15 @@ def _field(result: dict, key: str) -> str:
     return "unknown" if value is None else str(value)
 
 
+def _abstract(result: dict) -> str:
+    """The abstract with every run of whitespace collapsed to one space; never shortened."""
+    value = result.get("abstract")
+    if not isinstance(value, str):
+        return _NO_ABSTRACT
+    collapsed = " ".join(value.split())
+    return collapsed or _NO_ABSTRACT
+
+
 TOOL = Tool(
     name="search_federal_register",
     description=(
@@ -112,5 +132,6 @@ TOOL = Tool(
     ),
     args_model=FederalRegisterArgs,
     handler=search_federal_register,
+    terminal=True,
     reads_external=True,
 )
