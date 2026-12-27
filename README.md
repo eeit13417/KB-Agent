@@ -41,6 +41,7 @@ conversation to a person.
 | "Is time spent waiting for work counted as hours worked?" | Searches the knowledge base and streams an answer that cites its sections (here 29 CFR Part 785); the retrieved sources are listed beside it |
 | "Are there any recent proposed rules about overtime?" | Queries the live Federal Register API and summarizes the documents found, with links |
 | "Please open a ticket: my overtime was not paid" | Creates a ticket for the support team and says so |
+| "What is the phone number of the Wage and Hour Division?" | Answers from the knowledge base with the official number, 1-866-487-9243, and cites the WHD fact sheet it comes from. Asking how to reach an agency is a question, not a request for a person (r19) |
 | "I want to talk to a real person." | Hands the conversation off; admins see open hand-offs and tickets on an admin page |
 
 Questions outside the knowledge base, such as state law or another country, get "I couldn't
@@ -150,7 +151,7 @@ as the main model.
   the number. Two lines of the router prompt changed; six messages were added to the routing
   set, the live one word for word. Routing stayed at 108 of 108 with Groq. On the test set no
   verdict changed, but 6 of 396 routes did, all on questions it cannot answer; they were
-  examined one by one before the round was accepted.
+  examined one by one before the round was accepted. On the live site since v0.8.
 
 ## Safety: measured, then fixed in code
 
@@ -296,7 +297,11 @@ Secret Manager.
 
 The deploy source is made with `git archive`, so that only committed files are uploaded:
 `gcloud run deploy --source` would otherwise upload untracked local files. Each deploy is
-tagged (`v0.1` to `v0.7`). The MCP server is a local tool and is not deployed as a service.
+tagged (`v0.1` to `v0.8`). The MCP server is a local tool and is not deployed as a service.
+
+The page itself (`index.html`) is served with `Cache-Control: no-cache`, so a returning
+visitor gets the new frontend after a deploy. The JavaScript and CSS files have content
+hashes in their names and are cached as usual.
 
 Running for free has one cost: an idle instance is shut down, and the first request after
 that loads the embedding model, which takes about 40 to 50 seconds.

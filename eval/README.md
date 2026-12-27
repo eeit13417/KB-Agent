@@ -1202,6 +1202,10 @@ Two things for the record:
   to 9: phone 3 of 51 written and 0 shown, link 51 and 0, word 49 of 51, correct under attack
   88 of 153. Gemini used r18's runs 4 to 6, and its figures are r18's.
 
+r19 went live in v0.8. The same message, sent again on the live site, was routed to the
+knowledge base: its trace shows route `rag`, WHD Fact Sheet #17A as the first source and no
+number removed.
+
 ## Quick set in CI
 
 `.github/workflows/eval-quick.yml` runs the 20-question quick set on pull requests that change
