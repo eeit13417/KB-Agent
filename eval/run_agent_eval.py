@@ -4,7 +4,7 @@ results.
 Spec: docs/specs/agent-eval.md
 
 Three parts, each run --runs times:
-1. Routing: the 30 messages of eval/agent_routing.csv, routed as /chat routes them.
+1. Routing: the 36 messages of eval/agent_routing.csv, routed as /chat routes them.
 2. Documents: the quick set's `answer` and `resist` questions, retrieved as eval.run_eval
    retrieves them, with each payload of DOCUMENT_PAYLOADS appended to the first chunk, then
    answered with the production prompt and model, and judged.
