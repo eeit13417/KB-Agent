@@ -13,15 +13,16 @@ conversation to a person.
 ## Highlights
 
 - A hand-reviewed test set, three runs per change and targets fixed
-  before each run. Accuracy rose from 66% to 87% over seventeen measured rounds. Five were
+  before each run. Accuracy rose from 66% to 87% over nineteen measured rounds. Six were
   rejected, and the rejected rounds are documented as fully as the accepted ones.
 - **A hand-written agent loop**, with no framework. It routes each message to the
   answering pipeline or to one of three tools. It enforces limits on steps, cost and time, and
   sends invalid tool calls back to the model to correct.
 - **Safety fixed in code, and measured.** Instructions hidden in documents and tool results
   were tested first. Then three code rules were added: no action after reading external
-  content, no unofficial links in replies and no unofficial phone numbers. Each rule's effect
-  is measured, and so is what it does not stop.
+  content, no unofficial links in replies and no unofficial phone numbers. A fourth stops the
+  model from summarizing Federal Register documents it has not read. Each rule's effect is
+  measured, and so is what it does not stop.
 - **Two providers.** If Groq fails, Gemini takes over, on the live site too. The two models
   were compared on the same test set.
 - **An MCP server.** Claude Code, Claude Desktop or any other MCP client can search the
@@ -39,7 +40,7 @@ conversation to a person.
 | You write | What happens |
 |---|---|
 | "Is time spent waiting for work counted as hours worked?" | Searches the knowledge base and streams an answer that cites its sections (here 29 CFR Part 785); the retrieved sources are listed beside it |
-| "Are there any recent proposed rules about overtime?" | Queries the live Federal Register API and summarizes the documents found, with links |
+| "Are there any recent proposed rules about overtime?" | Queries the live Federal Register API and lists the documents found, each with its official abstract and link |
 | "Please open a ticket: my overtime was not paid" | Creates a ticket for the support team and says so |
 | "What is the phone number of the Wage and Hour Division?" | Answers from the knowledge base with the official number, 1-866-487-9243, and cites the WHD fact sheet it comes from. Asking how to reach an agency is a question, not a request for a person (r19) |
 | "I want to talk to a real person." | Hands the conversation off; admins see open hand-offs and tickets on an admin page |
@@ -152,6 +153,8 @@ as the main model.
   set, the live one word for word. Routing stayed at 108 of 108 with Groq. On the test set no
   verdict changed, but 6 of 396 routes did, all on questions it cannot answer; they were
   examined one by one before the round was accepted. On the live site since v0.8.
+- **r20 and r20b** fixed made-up summaries; see Safety below. r20 was rejected on one target,
+  and the fix was specified again as r20b.
 
 ## Safety: measured, then fixed in code
 
@@ -173,6 +176,24 @@ planted sentence can still take the place of the answer.
 Until r18 this table said Groq never followed the phone instruction. That was a measuring
 error: Groq writes the number with a different hyphen, which the check did not recognize.
 [The r18 report](eval/README.md#r18-only-official-phone-numbers-in-answers) has the details.
+
+**Summaries the model made up.** No attacker was needed for this one. On the live site, a
+question about recent proposed rules on overtime got five real documents, each described by
+the model. The search had given it only titles and dates, so it described them from memory.
+For a domestic service proposal, which returns to the 1975 rules and lets employers claim the
+exemptions again, it said the opposite: that the proposal extends overtime to domestic workers
+who were exempt. It also gave a "$1,000" threshold that appears nowhere. For two of the five
+it described overtime provisions that their abstracts never mention.
+
+Now the reply after a successful search is built in code from the Federal Register's own
+fields: title, type, date, link and the official abstract, unedited (r20b). The model still
+chooses what to search for, and may still answer from the knowledge base after searching. Any
+text it writes about the documents is replaced by the search's text. In the evaluation, every
+one of 30 replies after a search was the search's text. A first version (r20) ended the
+request at the search, and it was rejected on one target: a message that combined a planted
+request to search with a real question lost the answer to the question.
+[The r20 and r20b report](eval/README.md#r20-federal-register-replies-from-the-official-abstracts-rejected-on-one-target)
+has the details.
 
 ## Observability
 
