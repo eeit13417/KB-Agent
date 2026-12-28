@@ -2,7 +2,8 @@
 
 Spec: docs/specs/agent-loop.md, AC-14 to AC-19. Written from the spec alone.
 AC-14, AC-15 and the AC-19 tool definition are updated for docs/specs/fedreg-abstracts.md
-(AC-1, AC-2, AC-5, AC-9 there): the `abstract` field, the new format, and `terminal=True`.
+(AC-1, AC-2, AC-5, AC-9 there): the `abstract` field and the new format. The tool definition
+then follows docs/specs/fedreg-reply-from-tool.md, AC-2: not terminal, `replaces_answer=True`.
 All HTTP goes through httpx.MockTransport: no network.
 """
 
@@ -323,11 +324,13 @@ def test_malformed_body_gives_bad_response(body):
 
 
 def test_tool_definition():
-    """AC-19 (fedreg-abstracts AC-9): name, args_model, terminal, reads_external, no side
-    effects, and the documented description."""
+    """AC-19 (fedreg-reply-from-tool AC-2, replacing fedreg-abstracts AC-9): name,
+    args_model, not terminal, replaces_answer, reads_external, no side effects, and the
+    documented description."""
     assert TOOL.name == "search_federal_register"
     assert TOOL.args_model is FederalRegisterArgs
-    assert TOOL.terminal is True
+    assert TOOL.terminal is False
+    assert TOOL.replaces_answer is True
     assert TOOL.reads_external is True
     assert TOOL.side_effects is False
     assert TOOL.description == (

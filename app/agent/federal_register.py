@@ -1,6 +1,6 @@
 """A live search of the Federal Register for the Department of Labor's newest documents.
 
-Spec: docs/specs/agent-loop.md, docs/specs/fedreg-abstracts.md
+Spec: docs/specs/agent-loop.md, docs/specs/fedreg-abstracts.md, docs/specs/fedreg-reply-from-tool.md
 """
 
 from typing import Literal
@@ -132,6 +132,6 @@ TOOL = Tool(
     ),
     args_model=FederalRegisterArgs,
     handler=search_federal_register,
-    terminal=True,
     reads_external=True,
+    replaces_answer=True,
 )

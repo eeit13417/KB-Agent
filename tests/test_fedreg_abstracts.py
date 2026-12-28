@@ -260,9 +260,10 @@ def _route(mock_client, model):
     )
 
 
-def test_route_message_reply_is_the_tool_text():
-    """AC-10: a successful search ends the route: kind `agent`, answer equal to the tool's
-    text, stop reason `terminal_tool`, one model call, later script entries unused."""
+def test_route_message_search_then_text_reply_is_the_tool_text():
+    """AC-10, replaced by fedreg-reply-from-tool AC-9: after a successful search the model is
+    called again and replies with text; the route is `agent`, its answer equals the tool's
+    text, the stop reason is `answer`, and the model was called exactly twice."""
     body = _fixture()
     model = _FakeModelClient(
         [
@@ -276,13 +277,13 @@ def test_route_message_reply_is_the_tool_text():
     expected = search(term="overtime", document_type="proposed_rule", client=json_client(body))
     assert route.kind == "agent"
     assert route.answer == expected
-    assert route.result.stop_reason == "terminal_tool"
+    assert route.result.stop_reason == "answer"
     assert route.result.answer == expected
     assert route.answer.startswith(HEADER.format(term="overtime"))
     assert route.answer.endswith(CLOSING.format(term="overtime"))
     assert "Here is a summary" not in route.answer
-    assert len(model.calls) == 1
-    assert len(model.script) == 1
+    assert len(model.calls) == 2
+    assert model.script == []
     tool_steps = [s for s in route.result.steps if s.kind == "tool"]
     assert [(s.name, s.outcome) for s in tool_steps] == [("search_federal_register", "ok")]
 
