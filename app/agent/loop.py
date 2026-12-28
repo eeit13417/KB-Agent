@@ -82,9 +82,13 @@ def run_agent(
     rejected = 0
     # docs/specs/agent-tool-guard.md: set once a reads_external tool returns ok in this request.
     read_external = False
+    # docs/specs/fedreg-reply-from-tool.md: the latest ok result of a replaces_answer tool, which
+    # becomes the answer unless a terminal tool ends the run.
+    kept: str | None = None
 
     def stopped(reason: str) -> AgentResult:
-        return AgentResult(answer=STOPPED_ANSWER, stop_reason=reason, steps=steps, cost_usd=cost)
+        answer = kept if kept is not None else STOPPED_ANSWER
+        return AgentResult(answer=answer, stop_reason=reason, steps=steps, cost_usd=cost)
 
     while True:
         if clock() - start >= limits.timeout_s:
@@ -136,7 +140,7 @@ def run_agent(
         message = response.choices[0].message
         tool_calls = message.tool_calls or []
         if not tool_calls:
-            answer = (message.content or "").strip()
+            answer = kept if kept is not None else (message.content or "").strip()
             return AgentResult(answer=answer, stop_reason="answer", steps=steps, cost_usd=cost)
 
         conversation.append(
@@ -153,6 +157,8 @@ def run_agent(
             tool = tools_by_name.get(call.function.name)
             if tool is not None and tool.reads_external and outcome.outcome == "ok":
                 read_external = True
+            if tool is not None and tool.replaces_answer and outcome.outcome == "ok":
+                kept = outcome.content
             conversation.append(
                 {"role": "tool", "tool_call_id": call.id, "content": outcome.content}
             )

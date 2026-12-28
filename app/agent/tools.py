@@ -44,6 +44,9 @@ class Tool:
     # a side_effects tool may no longer run in it. Not shown to the model.
     reads_external: bool = False
     side_effects: bool = False
+    # docs/specs/fedreg-reply-from-tool.md: once such a tool has returned ok, the run's answer
+    # is its latest result unless a terminal tool ends the run. Not shown to the model.
+    replaces_answer: bool = False
 
     def schema(self) -> dict:
         return {
