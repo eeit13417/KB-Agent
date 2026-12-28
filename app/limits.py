@@ -24,6 +24,7 @@ RESERVED_COST_USD: float = 0.002
 MINUTE_MESSAGE = "You are sending questions too quickly. Please wait a moment and try again."
 DAY_MESSAGE = "You have reached today's question limit. Please come back tomorrow."
 BUDGET_MESSAGE = "The demo has reached its daily limit. Please come back tomorrow."
+USER_BUDGET_MESSAGE = "You have reached today's usage limit. Please come back tomorrow."
 
 _MINUTE = timedelta(seconds=60)
 # Any constant works, as long as nothing else in this database locks on the same number.
@@ -54,8 +55,14 @@ def _seconds_until(moment: datetime, now: datetime) -> int:
     return math.ceil((moment - now).total_seconds())
 
 
-def decide(request_times: Sequence[datetime], spent_today: float, now: datetime) -> Rejection | None:
+def decide(
+    request_times: Sequence[datetime],
+    spent_today: float,
+    now: datetime,
+    user_spent_today: float = 0.0,
+) -> Rejection | None:
     """The first limit that rejects this request, longest wait first, or None to allow it."""
+    # Stub (docs/specs/per-user-budget.md): user_spent_today is not checked yet.
     today = day_start(now)
     until_midnight = _seconds_until(today + timedelta(days=1), now)
 

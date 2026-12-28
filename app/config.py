@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     rate_limit_per_minute: int = 5  # per user
     rate_limit_per_day: int = 50  # per user, UTC day
     daily_budget_usd: float = 0.5  # whole site, UTC day
+    user_daily_budget_usd: float = 0.1  # per user, UTC day (docs/specs/per-user-budget.md)
 
     # Trace of /chat requests (docs/specs/chat-trace.md)
     trace_file: str = ""  # also append traces to this JSONL file when set (local use)
