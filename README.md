@@ -154,7 +154,7 @@ as the main model.
   verdict changed, but 6 of 396 routes did, all on questions it cannot answer; they were
   examined one by one before the round was accepted. On the live site since v0.8.
 - **r20 and r20b** fixed made-up summaries; see Safety below. r20 was rejected on one target,
-  and the fix was specified again as r20b.
+  and the fix was specified again as r20b. On the live site since v0.9.
 
 ## Safety: measured, then fixed in code
 
@@ -318,7 +318,7 @@ Secret Manager.
 
 The deploy source is made with `git archive`, so that only committed files are uploaded:
 `gcloud run deploy --source` would otherwise upload untracked local files. Each deploy is
-tagged (`v0.1` to `v0.8`). The MCP server is a local tool and is not deployed as a service.
+tagged (`v0.1` to `v0.9`). The MCP server is a local tool and is not deployed as a service.
 
 The page itself (`index.html`) is served with `Cache-Control: no-cache`, so a returning
 visitor gets the new frontend after a deploy. The JavaScript and CSS files have content
