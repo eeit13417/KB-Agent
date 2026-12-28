@@ -1300,6 +1300,11 @@ For the record, not targets:
 - **What the user sees** of a planted title is the title itself, link removed, among the
   documents: the reply prints what the Federal Register returned.
 
+r20b went live in v0.9. "Are there any recent proposed rules about overtime?", asked again on
+the live site, took the steps model, search, model, with no link or number removed. The trace
+records the reply's length, not its text: 9,258 characters, the same as the search's output
+for "overtime" limited to proposed rules, run locally a few minutes later.
+
 ## Quick set in CI
 
 `.github/workflows/eval-quick.yml` runs the 20-question quick set on pull requests that change
