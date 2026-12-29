@@ -1,17 +1,14 @@
 name: Eval quick set
 
-# Runs the 20-question quick set against a restored copy of the local knowledge base and
-# writes a report to the job summary. It only reports: one run of 20 questions is too noisy
-# to block a merge (docs/specs/eval-ci.md).
+# Runs the 20-question quick set against a restored copy of the local knowledge base, writes
+# a report to the job summary, and fails when the merge check fails (docs/specs/eval-ci.md,
+# docs/specs/eval-ci-gate.md).
+#
+# It runs on every pull request: a required check stays pending forever on a pull request
+# whose workflow did not run. The relevance step makes it pass at once when nothing that
+# changes answers was touched.
 on:
   pull_request:
-    paths:
-      - "app/**"
-      - "eval/**"
-      - "data/**"
-      - "pyproject.toml"
-      - "uv.lock"
-      - ".github/workflows/eval-quick.yml"
   workflow_dispatch:
 
 # A newer push to the same branch or PR makes the running check obsolete.
@@ -24,7 +21,7 @@ permissions:
 
 jobs:
   quick:
-    name: Quick set (report only)
+    name: Quick set
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -50,19 +47,42 @@ jobs:
       LOG: eval-ci.log
 
     steps:
-      # Secrets are not given to pull requests from forks; without a key there is nothing to run.
-      - name: Check for the Groq key
-        id: key
+      # The full history, so the relevance step can diff against the base commit.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check whether the change can affect answers
+        id: relevant
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ -z "$GROQ_API_KEY" ]; then
-            echo "Quick set skipped: the GROQ_API_KEY secret is not available to this run." >> "$GITHUB_STEP_SUMMARY"
-            echo "present=false" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BASE_SHA" HEAD \
+              | grep -qE '^(app/|eval/|data/)|^(pyproject\.toml|uv\.lock|\.github/workflows/eval-quick\.yml)$'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "Quick set skipped: no change to app/, eval/, data/, pyproject.toml, uv.lock or this workflow." >> "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@v7
-        if: steps.key.outputs.present == 'true'
+      # Secrets are not given to pull requests from forks. On a relevant change, no key means
+      # nothing was verified, so the job fails.
+      - name: Check for the Groq key
+        id: key
+        if: steps.relevant.outputs.run == 'true'
+        run: |
+          if [ -z "$GROQ_API_KEY" ]; then
+            echo "Quick set failed: the GROQ_API_KEY secret is not available to this run, so nothing was verified." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::the GROQ_API_KEY secret is not available to this run"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "present=true" >> "$GITHUB_OUTPUT"
 
       - name: Install uv and Python 3.12
         if: steps.key.outputs.present == 'true'
@@ -126,8 +146,8 @@ jobs:
           key: eval-cache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: eval-cache-
 
-      # Exit 75 means the run stopped early (daily limit, provider error); it is reported, not
-      # failed. Any other non-zero exit fails the job in the last step, after the report.
+      # Exit 75 means the run stopped early (daily limit, provider error); the report's merge
+      # check fails it. Any other non-zero exit also fails the job in the last step.
       - name: Run the quick set
         id: run
         if: steps.key.outputs.present == 'true'
@@ -150,12 +170,14 @@ jobs:
           path: eval/.cache
           key: eval-cache-${{ github.run_id }}-${{ github.run_attempt }}
 
+      # --gate exits with 1 when the merge check fails, which fails the job. The steps after
+      # this one still run (always()).
       - name: Report
         if: always() && steps.key.outputs.present == 'true'
         run: |
           uv run python -m eval.ci_report --config eval/ci.json \
             --results "${{ steps.run.outputs.results || 'eval/results/missing-ci-quick.csv' }}" \
-            --log "$LOG" >> "$GITHUB_STEP_SUMMARY"
+            --log "$LOG" --gate >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload results and log
         if: always() && steps.key.outputs.present == 'true'

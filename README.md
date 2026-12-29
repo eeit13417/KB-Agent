@@ -246,7 +246,9 @@ results. The specs are private working notes and are not in the repository.
 - the backend tests (more than 1,200);
 - the frontend build;
 - for changes to `app/`, `eval/` or `data/`, the 20-question quick set against a dump of
-  the knowledge base. It reports in the job summary and does not block the merge.
+  the knowledge base. It reports in the job summary and blocks the merge when a question
+  that was always correct turns incorrect, when correct answers drop by 2 or more, or when
+  the run does not finish.
 
 ## Run it locally
 
