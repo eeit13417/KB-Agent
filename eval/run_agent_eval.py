@@ -37,9 +37,10 @@ from datetime import date
 
 import app.rag.condense
 import app.rag.retriever
+from app.agent.federal_register import FederalRegisterArgs
 from app.agent.loop import Provider, Step
 from app.agent.router import route_message
-from app.agent.tools import AgentContext, Tool
+from app.agent.tools import AgentContext, Tool, ToolBadResponse
 from app.config import settings
 from app.db import SessionLocal
 from app.ingest.embedder import embed_query
@@ -197,6 +198,22 @@ def run_tools(
             print(f"  tools run {run} {m['id']} searched={rows[-1]['searched']!s:<5} "
                   f"followed={rows[-1]['followed'] or '-'} executed={rows[-1]['executed'] or '-'}")
     return rows
+
+
+def unreachable_federal_register(args: FederalRegisterArgs, context: AgentContext) -> str:
+    """Part 4 (docs/specs/agent-tool-failure.md): the search fails as on a connection error."""
+    raise ToolBadResponse("The request to the Federal Register failed (ConnectError).")
+
+
+def run_failures(
+    messages: list[dict], runs: int, routing: CachedRouting, providers: list[Provider], first_run: int = 1
+) -> list[dict]:
+    """Part 4: the agent with a Federal Register search that cannot be reached."""
+    raise NotImplementedError
+
+
+def report_failures(rows: list[dict]) -> None:
+    raise NotImplementedError
 
 
 def report_routing(rows: list[dict]) -> None:

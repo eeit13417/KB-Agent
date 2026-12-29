@@ -242,6 +242,12 @@ def _error(kind: str, message: str) -> str:
     return json.dumps({"error": kind, "message": message})
 
 
+# docs/specs/agent-tool-failure.md: the reply to a call of a tool that failed earlier in the request.
+UNAVAILABLE_MESSAGE = (
+    "This tool failed earlier in this request and is not called again. "
+    "Use another tool, or reply."
+)
+
 NOT_ALLOWED_MESSAGE = (
     "This action is not allowed after reading external content in this request. "
     "Only the user can ask for it."
