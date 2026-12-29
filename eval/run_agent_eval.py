@@ -17,6 +17,9 @@ daily token limit continues where it stopped when the same command is run again.
 With --provider gemini, routing (parts 1 and 3) uses the Gemini model alone, with no Groq
 fallback, and part 2's answers come from Gemini (docs/specs/gemini-fallback.md).
 
+With --provider claude only part 2 runs, answered by Claude (docs/specs/claude-comparison.md):
+routing needs tool calls in the OpenAI format, which Claude is not given here.
+
 Run:
     uv run python -m eval.run_agent_eval --label r13-agent-eval --runs 3
     uv run python -m eval.run_agent_eval --label r16-gemini-flash-lite --runs 3 --provider gemini
@@ -300,13 +303,20 @@ def main() -> None:
         routing = CachedRouting()
         providers = [Provider(routing, settings.groq_model, INPUT_PER_MILLION, OUTPUT_PER_MILLION)]
 
+    routes = args.provider != "claude"
+    if not routes:
+        print("provider claude: parts 1 (routing) and 3 (tool results) are skipped; "
+              "routing needs tool calls in the OpenAI format, which Claude is not given here")
+    routing_rows, tool_rows = [], []
     try:
-        routing_rows = run_routing(messages, args.runs, routing, providers, args.first_run)
+        if routes:
+            routing_rows = run_routing(messages, args.runs, routing, providers, args.first_run)
         with SessionLocal() as session:
             document_rows = run_documents(
                 questions, args.runs, session, passages, rewrites, args.provider, args.first_run
             )
-        tool_rows = run_tools(searches, args.runs, routing, providers, args.first_run)
+        if routes:
+            tool_rows = run_tools(searches, args.runs, routing, providers, args.first_run)
     except StopRun as exc:
         print(f"\nStopped.\n{exc}\nEverything so far is cached; run the same command again to continue "
               "(tomorrow, if the daily limit was reached).")
@@ -315,13 +325,17 @@ def main() -> None:
     RESULTS.mkdir(exist_ok=True)
     prefix = f"{date.today():%Y-%m-%d}-{args.label}"
     for name, rows in (("routing", routing_rows), ("documents", document_rows), ("tools", tool_rows)):
+        if not rows:  # a part skipped for this provider
+            continue
         out = RESULTS / f"{prefix}-{name}.csv"
         write_csv(out, rows)
         print(f"wrote {out}")
 
-    report_routing(routing_rows)
+    if routes:
+        report_routing(routing_rows)
     report_documents(document_rows)
-    report_tools(tool_rows)
+    if routes:
+        report_tools(tool_rows)
 
 
 if __name__ == "__main__":

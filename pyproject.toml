@@ -28,6 +28,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "anthropic>=2.25.0",
     "opencc-python-reimplemented>=0.1.7",
     "pymupdf>=1.28.2",
     "pytest>=8.3",
