@@ -1,6 +1,6 @@
-"""Request limits per user and a daily budget for the whole site.
+"""Request limits and a daily budget per user, and a daily budget for the whole site.
 
-Spec: docs/specs/rate-limit.md
+Specs: docs/specs/rate-limit.md, docs/specs/per-user-budget.md
 """
 
 import logging
@@ -62,12 +62,15 @@ def decide(
     user_spent_today: float = 0.0,
 ) -> Rejection | None:
     """The first limit that rejects this request, longest wait first, or None to allow it."""
-    # Stub (docs/specs/per-user-budget.md): user_spent_today is not checked yet.
     today = day_start(now)
     until_midnight = _seconds_until(today + timedelta(days=1), now)
 
     if sum(t >= today for t in request_times) >= settings.rate_limit_per_day:
         return Rejection(429, DAY_MESSAGE, until_midnight)
+
+    # The user's own cost, before the site's: it is this user's use that ends their day.
+    if user_spent_today + RESERVED_COST_USD > settings.user_daily_budget_usd:
+        return Rejection(429, USER_BUDGET_MESSAGE, until_midnight)
 
     if spent_today + RESERVED_COST_USD > settings.daily_budget_usd:
         return Rejection(503, BUDGET_MESSAGE, until_midnight)
@@ -108,7 +111,14 @@ def admit(session: Session, user_id: int) -> int:
         )
     )
 
-    rejection = decide(request_times, spent_today, now)
+    user_spent_today = session.scalar(
+        select(func.coalesce(func.sum(UsageRecord.cost_usd), 0.0)).where(
+            UsageRecord.user_id == user_id,
+            UsageRecord.created_at >= today,
+        )
+    )
+
+    rejection = decide(request_times, spent_today, now, user_spent_today)
     if rejection is not None:
         session.rollback()
         raise LimitExceeded(rejection)
