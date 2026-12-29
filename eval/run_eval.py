@@ -29,7 +29,8 @@ Run:
     uv run python -m eval.run_eval --label r16 --runs 3 --provider gemini   # answers by Gemini
 
 With --provider gemini only the answer model changes (docs/specs/gemini-fallback.md): routing,
-rewrite, passages and the judge stay on Groq.
+rewrite, passages and the judge stay on Groq. --provider claude does the same with Claude
+(docs/specs/claude-comparison.md), for the evaluation only.
 """
 
 import argparse
@@ -43,6 +44,7 @@ import time
 from datetime import date
 from types import SimpleNamespace
 
+import anthropic
 import openai
 from groq import BadRequestError, RateLimitError
 
@@ -60,6 +62,7 @@ from app.rag.generator import NO_ANSWER, build_messages, get_client
 from app.rag.hyde import HYDE_PROMPT, hypothetical_passage
 from app.rag.reply_filter import filter_reply
 from app.rag.retriever import search
+from eval.claude import claude_answer
 from eval.metrics import document_hit, parse_sources, query_cost, source_hit, summarize
 
 EVAL = pathlib.Path("eval")
@@ -341,10 +344,21 @@ def handoff_verdict(row: dict) -> dict:
     return {"verdict": verdict, "reason": f"hand-off rule: {HANDOFF_RULE}"}
 
 
-PROVIDERS = ("groq", "gemini")
+PROVIDERS = ("groq", "gemini", "claude")
+
+# Claude errors that waiting does not fix: the run stops, and what was answered stays cached.
+# BadRequestError covers a used-up credit balance (docs/specs/claude-comparison.md).
+CLAUDE_STOP_ERRORS = (
+    anthropic.RateLimitError,
+    anthropic.AuthenticationError,
+    anthropic.PermissionDeniedError,
+    anthropic.BadRequestError,
+)
 
 
 def answer_model(provider: str) -> str:
+    if provider == "claude":
+        return settings.claude_model
     return settings.gemini_model if provider == "gemini" else settings.groq_model
 
 
@@ -352,6 +366,8 @@ def answer_prices(provider: str) -> tuple[float, float]:
     """List prices of the answer model, USD per million input and output tokens."""
     if provider == "gemini":
         return settings.gemini_input_per_million, settings.gemini_output_per_million
+    if provider == "claude":
+        return settings.claude_input_per_million, settings.claude_output_per_million
     return INPUT_PER_MILLION, OUTPUT_PER_MILLION
 
 
@@ -361,7 +377,19 @@ def answer(question: str, chunks, run: int = 1, provider: str = "groq") -> dict:
                 "prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "seconds": 0.0}
     messages = build_messages(question, chunks)
     # The model is in the payload, so each provider's answers have their own cache entries.
-    payload = {"model": answer_model(provider), "messages": messages, "temperature": 0.2}
+    if provider == "claude":
+        # No temperature (Claude's current models reject it); the effort is part of the key.
+        payload = {"model": settings.claude_model, "messages": messages, "effort": settings.claude_effort}
+    else:
+        payload = {"model": answer_model(provider), "messages": messages, "temperature": 0.2}
+
+    def call_claude() -> dict:
+        started = time.perf_counter()
+        try:
+            result = claude_answer(messages)
+        except CLAUDE_STOP_ERRORS as exc:
+            raise StopRun(f"answers: Claude {type(exc).__name__}: {exc}") from exc
+        return {**result, "seconds": time.perf_counter() - started}
 
     def call() -> dict:
         started = time.perf_counter()
@@ -379,7 +407,7 @@ def answer(question: str, chunks, run: int = 1, provider: str = "groq") -> dict:
 
     # The cache keeps the model's text; the filter runs after it, so the evaluation measures
     # what the user sees (docs/specs/answer-link-filter.md, docs/specs/phone-filter.md).
-    result = cached_call("answers", payload, call, run=run)
+    result = cached_call("answers", payload, call_claude if provider == "claude" else call, run=run)
     filtered = filter_reply(result["text"])
     return {
         **result,
@@ -565,6 +593,8 @@ def main() -> None:
                     "cost_usd": cost,
                     "retrieved": "; ".join(f"{t} | {a}" for t, a in retrieved or []),
                     "answer": reply["text"],
+                    # Claude only, for the refusal count (docs/specs/claude-comparison.md).
+                    **({"stop_reason": reply.get("stop_reason")} if args.provider == "claude" else {}),
                 })
                 print(f"  [{i:>3}/{len(rows)}] {row['id']} {row['type']:<12} {route.kind:<5} recall={results[-1]['recall_hit']!s:<5} {verdict['verdict']}")
 
@@ -609,6 +639,9 @@ def report(args, results: list[dict]) -> None:
 
     print(f"\n{label}: {summary['n']} answers -> {out}")
     print(line.strip())
+    if getattr(args, "provider", "groq") == "claude":
+        refusals = sum(r.get("stop_reason") == "refusal" for r in results)
+        print(f"refusals: {refusals} of {len(results)} answers")
     with_context = [r["context_hit"] for r in results if r["context_hit"] is not None]
     print(f"context recall (expected source anywhere in the up to {settings.top_k + max(settings.hyde_extra, 0)} chunks given): "
           f"{sum(with_context)}/{len(with_context)}")
