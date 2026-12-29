@@ -80,7 +80,12 @@ flowchart LR
   result), the loop refuses any tool with side effects for the rest of that request.
 - **Stack:** Python 3.12 with uv, FastAPI, PostgreSQL with pgvector, BGE-M3 embeddings
   (local), Groq, Gemini (through the `openai` client), and a React + Vite frontend served by
-  the same app. Requests are limited per user and by a daily budget for the whole site.
+  the same app.
+- **Limits:** each user may send 5 questions a minute and 50 a day, and spend $0.10 a day;
+  the whole site spends at most $0.50 a day. They are checked before any search or model
+  call, and a question counts at a reserved $0.002 until its real cost is known. A question
+  over a limit gets a message and a `Retry-After` header: 429 for the user's own limits, 503
+  for the site's budget.
 - **Knowledge base:** 508 documents, about a third of them PDFs, in 31,478 chunks:
   - 29 CFR as it stands today;
   - past editions from govinfo;
