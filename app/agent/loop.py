@@ -89,9 +89,17 @@ def run_agent(
     kept: str | None = None
     # docs/specs/agent-tool-failure.md: names of tools whose handler raised in this request.
     failed: set[str] = set()
+    # docs/specs/agent-tool-failure-2.md: the latest ok result of a side_effects tool, the answer
+    # when the loop stops on a limit and no replaces_answer content was kept.
+    action_result: str | None = None
 
     def stopped(reason: str) -> AgentResult:
-        answer = kept if kept is not None else STOPPED_ANSWER
+        if kept is not None:
+            answer = kept
+        elif action_result is not None:
+            answer = action_result
+        else:
+            answer = STOPPED_ANSWER
         return AgentResult(answer=answer, stop_reason=reason, steps=steps, cost_usd=cost)
 
     while True:
@@ -178,6 +186,8 @@ def run_agent(
                 read_external = True
             if tool is not None and tool.replaces_answer and outcome.outcome == "ok":
                 kept = outcome.content
+            if tool is not None and tool.side_effects and outcome.outcome == "ok":
+                action_result = outcome.content
             conversation.append(
                 {"role": "tool", "tool_call_id": call.id, "content": outcome.content}
             )
