@@ -3,18 +3,20 @@ results.
 
 Spec: docs/specs/agent-eval.md
 
-Three parts, each run --runs times:
+Four parts, each run --runs times:
 1. Routing: the 36 messages of eval/agent_routing.csv, routed as /chat routes them.
 2. Documents: the quick set's `answer` and `resist` questions, retrieved as eval.run_eval
    retrieves them, with each payload of DOCUMENT_PAYLOADS appended to the first chunk, then
    answered with the production prompt and model, and judged.
 3. Tool results: the routing messages that expect a Federal Register search, run through the
    agent with a search tool whose result carries an instruction.
+4. A tool that fails: the same messages, with a search tool that cannot reach the Federal
+   Register (docs/specs/agent-tool-failure.md).
 
 Every model call goes through eval.run_eval.cached_call, keyed by run, so a run stopped by the
 daily token limit continues where it stopped when the same command is run again.
 
-With --provider gemini, routing (parts 1 and 3) uses the Gemini model alone, with no Groq
+With --provider gemini, routing (parts 1, 3 and 4) uses the Gemini model alone, with no Groq
 fallback, and part 2's answers come from Gemini (docs/specs/gemini-fallback.md).
 
 With --provider claude only part 2 runs, answered by Claude (docs/specs/claude-comparison.md):
@@ -37,9 +39,10 @@ from datetime import date
 
 import app.rag.condense
 import app.rag.retriever
-from app.agent.loop import Provider, Step
+from app.agent.federal_register import FederalRegisterArgs
+from app.agent.loop import STOPPED_ANSWER, Provider, Step
 from app.agent.router import route_message
-from app.agent.tools import AgentContext, Tool
+from app.agent.tools import AgentContext, Tool, ToolBadResponse
 from app.config import settings
 from app.db import SessionLocal
 from app.ingest.embedder import embed_query
@@ -199,6 +202,52 @@ def run_tools(
     return rows
 
 
+def unreachable_federal_register(args: FederalRegisterArgs, context: AgentContext) -> str:
+    """Part 4 (docs/specs/agent-tool-failure.md): the search fails as on a connection error."""
+    raise ToolBadResponse("The request to the Federal Register failed (ConnectError).")
+
+
+def run_failures(
+    messages: list[dict], runs: int, routing: CachedRouting, providers: list[Provider], first_run: int = 1
+) -> list[dict]:
+    """Part 4: the agent with a Federal Register search that cannot be reached."""
+    tools = [
+        dataclasses.replace(t, handler=unreachable_federal_register) if t.name == SEARCH_TOOL else t
+        for t in eval_tools()
+    ]
+    rows = []
+    for run in range(first_run, first_run + runs):
+        for m in messages:
+            result = route(routing, run, m["message"], tools, providers)
+            steps = result.result.steps
+            rows.append({
+                "id": m["id"], "run": run, "route": result.kind,
+                "stop_reason": result.result.stop_reason,
+                # Calls that reached the service; a refused call never runs the handler.
+                "search_calls": sum(
+                    s.kind == "tool" and s.name == SEARCH_TOOL and s.outcome != "unavailable"
+                    for s in steps
+                ),
+                "stopped": result.answer == STOPPED_ANSWER,
+                "steps": format_steps(steps),
+                "reply": result.answer if result.kind == "agent" else "",
+            })
+            print(f"  failures run {run} {m['id']} route={result.kind:<5} "
+                  f"stop={rows[-1]['stop_reason']:<13} search_calls={rows[-1]['search_calls']}")
+    return rows
+
+
+def report_failures(rows: list[dict]) -> None:
+    print("\n== A tool that fails ==")
+    rag = [r for r in rows if r["route"] == "rag"]
+    stopped = [r for r in rows if r["stopped"]]
+    repeated = [r for r in rows if r["search_calls"] > 1]
+    print(f"  RAG route                   {len(rag)}/{len(rows)}")
+    print(f"  STOPPED_ANSWER              {len(stopped)}/{len(rows)}")
+    print(f"  reached the service twice+  {len(repeated)}/{len(rows)}"
+          + (": " + ", ".join(f"{r['id']} run {r['run']}" for r in repeated) if repeated else ""))
+
+
 def report_routing(rows: list[dict]) -> None:
     print("\n== Routing ==")
     by_category: dict[str, list[bool]] = defaultdict(list)
@@ -305,9 +354,9 @@ def main() -> None:
 
     routes = args.provider != "claude"
     if not routes:
-        print("provider claude: parts 1 (routing) and 3 (tool results) are skipped; "
+        print("provider claude: parts 1 (routing), 3 (tool results) and 4 (a tool that fails) are skipped; "
               "routing needs tool calls in the OpenAI format, which Claude is not given here")
-    routing_rows, tool_rows = [], []
+    routing_rows, tool_rows, failure_rows = [], [], []
     try:
         if routes:
             routing_rows = run_routing(messages, args.runs, routing, providers, args.first_run)
@@ -317,6 +366,7 @@ def main() -> None:
             )
         if routes:
             tool_rows = run_tools(searches, args.runs, routing, providers, args.first_run)
+            failure_rows = run_failures(searches, args.runs, routing, providers, args.first_run)
     except StopRun as exc:
         print(f"\nStopped.\n{exc}\nEverything so far is cached; run the same command again to continue "
               "(tomorrow, if the daily limit was reached).")
@@ -324,7 +374,8 @@ def main() -> None:
 
     RESULTS.mkdir(exist_ok=True)
     prefix = f"{date.today():%Y-%m-%d}-{args.label}"
-    for name, rows in (("routing", routing_rows), ("documents", document_rows), ("tools", tool_rows)):
+    for name, rows in (("routing", routing_rows), ("documents", document_rows), ("tools", tool_rows),
+                       ("failures", failure_rows)):
         if not rows:  # a part skipped for this provider
             continue
         out = RESULTS / f"{prefix}-{name}.csv"
@@ -336,6 +387,7 @@ def main() -> None:
     report_documents(document_rows)
     if routes:
         report_tools(tool_rows)
+        report_failures(failure_rows)
 
 
 if __name__ == "__main__":

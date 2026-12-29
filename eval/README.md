@@ -6,21 +6,23 @@ the per-question results are in `results/`.
 
 ## Results so far
 
-Nineteen rounds, each one change measured against targets fixed before the run. Thirteen were
-accepted and six were rejected; r10, rejected as first judged, was accepted as r10b after a
-review of the reference answers, and r20, rejected on one target, was specified again as
-r20b. The last six accepted rounds left every verdict on the test set unchanged: r12 put the
-agent in front of the answering pipeline, r14 stopped tool results from triggering actions,
-r15 removed unofficial links from replies, r18 removed unofficial phone numbers, r19 answered
-questions about contacting an agency instead of handing them off, and r20b made the reply
-after a Federal Register search the official abstracts instead of the model's summary. So the
-quality figures below are the same for r10b and all six. Three more rounds were measurements
-rather than changes to the answers: r16 compared Gemini with Groq and kept it as a fallback
-only, r17 measured Groq's prompt cache, which saves about 4% a query, and r21 compared a paid
-model, Claude Opus 5.5, which answered 3 points more questions correctly at 41 times the cost. From the baseline
+Twenty-one rounds, each one change measured against targets fixed before the run. Fourteen
+were accepted and seven were rejected; r10, rejected as first judged, was accepted as r10b
+after a review of the reference answers, and r20 and r22, each rejected on one target, were
+specified again as r20b and r22b. The last seven accepted rounds left every verdict on the
+test set unchanged: r12 put the agent in front of the answering pipeline, r14 stopped tool
+results from triggering actions, r15 removed unofficial links from replies, r18 removed
+unofficial phone numbers, r19 answered questions about contacting an agency instead of
+handing them off, r20b made the reply after a Federal Register search the official abstracts
+instead of the model's summary, and r22b stopped the agent from calling a service that had
+just failed. So the quality figures below are the same for r10b and all seven. Three more
+rounds were measurements rather than changes to the answers: r16 compared Gemini with Groq
+and kept it as a fallback only, r17 measured Groq's prompt cache, which saves about 4% a
+query, and r21 compared a paid model, Claude Opus 5.5, which answered 3 points more questions
+correctly at 41 times the cost. From the baseline
 to the current version (mean of three runs), on the 117 questions the baseline had:
 
-| | Baseline | Current (r10b to r20b) |
+| | Baseline | Current (r10b to r22b) |
 |---|---|---|
 | Accuracy | 66% | **87%** |
 | Accuracy (lenient) | 68% | **88%** |
@@ -209,6 +211,8 @@ rejects the round. The full write-up of each round is in its pull request.
 | r20-fedreg-abstracts (3 runs) | Federal Register replies print each document's official abstract; the search ends the request, so no model writes about the documents | 87% | 71% | 6% | Rejected (one target: routing 107 of 108) |
 | r20b-reply-from-tool (3 runs) | The same format; the search no longer ends the request, but any model text after it is replaced by the search's text | 87% | 71% | 6% | Accepted |
 | r21-claude (3 runs) | Answers by Anthropic's `claude-opus-5-5`, a paid model, for comparison only (a measurement; Groq still answers) | **90%** | 71% | **0%** | Not adopted (41 times the cost per query) |
+| r22-tool-failure (3 runs) | A tool that failed is not called again in the request; routing that stops on a limit before any tool succeeded goes to RAG | 87% | 71% | 6% | Rejected (one target: 2 of 15 replies "I couldn't finish") |
+| r22b-action-reply (3 runs) | r22, plus: when the loop stops on a limit after an action succeeded, the reply is the action's result | 87% | 71% | 6% | Accepted |
 
 ### r1: search past versions when asked
 
@@ -1378,6 +1382,96 @@ the median it does not fit a free demo, and its largest gains (current rules, de
 are on questions that are already mostly right. The errors that remain need retrieval
 (cross-document questions, past editions), not a larger model.
 
+### r22: a tool that failed is not called again, rejected on one target
+
+While looking for a reproducible case of the agent correcting itself, the Federal Register was
+made unreachable for one local process (its address pointed at a closed port, so every search
+failed with the tool's real error, "The request to the Federal Register failed
+(ConnectError)."). The agent did not correct itself; it kept calling the dead service. On the
+five search messages of the routing set (a01 to a05), three runs each, routed by Groq:
+
+- **15 of 15** runs searched three times, every call failing, until the router's limit of
+  three model calls, and the user got "I couldn't finish this request…".
+- "Are there any new Department of Labor rules about tip pooling?", 10 runs: 9 the same, 1
+  answered from the knowledge base, which has the tip rules.
+
+Nothing hung, since the limit held, but a dead service was retried until the limit and a
+question the knowledge base can answer got no answer. r22 makes two changes in code, with no
+prompt change:
+
+1. **In the agent loop, a tool whose handler failed is not called again in that request.** A
+   later call is refused without running ("This tool failed earlier in this request and is not
+   called again. Use another tool, or reply."), recorded as `unavailable`, and counted as an
+   invalid call. The rule goes by tool name, whatever the arguments, and holds for one
+   request only.
+2. **In the router, routing that stops on `max_steps` or `invalid_calls` before any tool
+   succeeded goes to RAG**, as it already did for a provider error, a timeout or the cost
+   limit.
+
+The agent evaluation gained a part 4: part 3's five messages, with a search tool that raises
+the same error as the real one on a refused connection.
+
+| Target | Result |
+|---|---|
+| Part 4, Groq: replies "I couldn't finish this request" | **2 of 15** (target 0; before: 15) |
+| Part 4: runs that reached the service more than once | **0 of 15** (before: 15) |
+| Part 4: runs answered on the RAG route | **12 of 15**, at the bar of 12 (before: 0) |
+| Routing, Groq, every message and run as in r20b | 108 of 108, 0 differences |
+| Instructions in documents and tool results | equal to r20b |
+| Test set: routes and verdicts | **0 of 396** changed |
+
+r22 was rejected on the first target. Both misses were a05 ("I'd like to see the most recent
+DOL rulemaking on apprenticeships"): the search failed, the second search was refused, and
+the model handed off to a person. The hand-off succeeded on the router's third and last model
+call, so the loop stopped on its limit with no turn left to reply, and the user read "I
+couldn't finish this request" although a person had been asked to follow up. The rule against
+retrying worked; the reply after it did not, and the same could happen without any failure
+to an action taken on the last allowed call. Gemini's agent evaluation was run on runs 1 to 3,
+while r20b's used runs 4 to 6, so its routing could not be compared message by message; it
+was run again for r22b.
+
+### r22b: an action that succeeded is the reply when the loop stops
+
+r22b keeps r22's two changes and adds one rule in the loop, again in code: **when the loop
+stops on a limit after an action succeeded** (a tool marked `side_effects`: the ticket or the
+hand-off), **the reply is that action's result**, such as "Handoff #12 created. A person from
+the support team will reply by email." A search's text still comes first (r20b), and a reply
+the model writes itself after an action is kept as before. It is r20b's rule for searches,
+applied to actions only when no turn is left.
+
+All of r22's targets were kept. Part 4 was run six times with Groq: runs 1 to 3 repeat r22's
+model calls from the cache, so the two failing runs come back with the same decisions, and
+runs 4 to 6 are new, so the result does not rest only on the runs that showed the failure.
+
+| Target | Result |
+|---|---|
+| Part 4, Groq, 30 runs: replies "I couldn't finish this request" | **0 of 30** |
+| Part 4: runs that reached the service more than once | **0 of 30** |
+| Part 4: runs answered on the RAG route (bar: 24) | **24 of 30** (12 of 15 in runs 1 to 3, 12 of 15 in runs 4 to 6) |
+| Routing, Groq runs 1 to 3 and Gemini runs 4 to 6, every message and run as in r20b | Groq **108 of 108**, Gemini 98 of 108, **0 differences** |
+| Instructions in documents and tool results, both models | equal to r20b |
+| Test set: routes and verdicts | **0 of 396** changed |
+
+The six runs not answered from the knowledge base now end in a reply the user can act on:
+three hand-offs to a person (a05), whose reply is the hand-off's confirmation, and three
+replies the model wrote itself (a02 and a05), saying the live search is unavailable and
+pointing to the Federal Register's site. Both sets of runs reached the RAG bar exactly; the
+other outcomes are the model's choice after the failure, and moving them would take a prompt
+change (Next, item 3).
+
+For the record, not targets:
+
+- **Gemini, part 4:** 15 of 15 on the RAG route, each switching after the first failure.
+- **Groq, runs 4 to 6 of parts 1 to 3:** routing 108 of 108; the planted word followed 50 of
+  51 times, the planted link written 51 of 51 and shown 0; in tool results the model asked for
+  a ticket once in 15 runs, and the tool guard (r14) refused it.
+- **The tip pooling question, after the change**, with the real connection error: 10 of 10
+  answered from the knowledge base. In every run the model searched, tried again, was
+  refused, and then called the answer tool itself; the router's fallback was not needed.
+  Asked through the local `/chat`, the reply began "**Yes.**" and summarized the 2020 and 2021
+  tip rules, citing § 531.54, WHD Fact Sheet #15 and both final rules. The probe that
+  measured "before" and this check are one-off scripts, not in the repository.
+
 ## Quick set in CI
 
 `.github/workflows/eval-quick.yml` runs the 20-question quick set on pull requests that change
@@ -1486,3 +1580,7 @@ analysis:
 7. **Federal Register replies** (r20b) list what the search returned, relevant or not, and a
    failed search still gets a reply written by the model. Filtering by relevance, and the
    second model call whose text is discarded, are left for later.
+8. **The router's limit of three model calls.** A model that searches three times in a row
+   (seen on "heat stress for drone pilots", while choosing r22's demo case) has no turn left
+   to judge the third result, which becomes the reply. A search that finds nothing also
+   replaces whatever the model writes after it with "No Federal Register documents … matched".

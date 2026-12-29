@@ -13,11 +13,12 @@ conversation to a person.
 ## Highlights
 
 - A hand-reviewed test set, three runs per change and targets fixed
-  before each run. Accuracy rose from 66% to 87% over nineteen measured rounds. Six were
+  before each run. Accuracy rose from 66% to 87% over twenty-one measured rounds. Seven were
   rejected, and the rejected rounds are documented as fully as the accepted ones.
 - **A hand-written agent loop**, with no framework. It routes each message to the
-  answering pipeline or to one of three tools. It enforces limits on steps, cost and time, and
-  sends invalid tool calls back to the model to correct.
+  answering pipeline or to one of three tools. It enforces limits on steps, cost and time,
+  sends invalid tool calls back to the model to correct, and refuses a tool that already
+  failed in the request, so the model takes another path.
 - **Safety fixed in code, and measured.** Instructions hidden in documents and tool results
   were tested first. Then three code rules were added: no action after reading external
   content, no unofficial links in replies and no unofficial phone numbers. A fourth stops the
@@ -81,6 +82,11 @@ flowchart LR
 - **The router defaults to the answering pipeline.** If it calls no tool or fails, the
   message is answered there, so a provider outage or an injected instruction cannot bypass
   the evaluated answers.
+- **A failed tool is not called again** in the same request (r22b). With the Federal Register
+  unreachable, the router used to search three times and reply "I couldn't finish this
+  request" (15 of 15 runs); now it switches to the knowledge base or hands off, and never
+  calls the dead service twice (0 of 30). If the loop stops on a limit after a ticket or
+  hand-off succeeded, the reply is that action's confirmation.
 - **The tool guard.** Once a request has read external content (a Federal Register
   result), the loop refuses any tool with side effects for the rest of that request.
 - **Stack:** Python 3.12 with uv, FastAPI, PostgreSQL with pgvector, BGE-M3 embeddings
@@ -177,6 +183,14 @@ Claude gained about 4 questions per run. It fixed four that Groq never answered 
 of them Groq's made-up answer, and lost two by hedging a correct answer. Cross-document
 questions did not move, so what remains is retrieval's to fix. At 41 times the cost it is
 not adopted.
+
+- **r22 and r22b** came out of looking for a demo of the agent correcting itself. With the
+  Federal Register made unreachable, the agent kept retrying it instead. r22 refused a tool
+  that had failed and sent failed routing to the knowledge base; it was rejected on one
+  target, because a hand-off made on the last allowed step left the user reading "I couldn't
+  finish this request". r22b added the hand-off's confirmation as the reply, and met every
+  target on 30 runs, half of them new. Asked about new tip pooling rules with the search
+  down, the agent now answers from the regulations, with citations, in 10 of 10 runs.
 
 ## Safety: measured, then fixed in code
 

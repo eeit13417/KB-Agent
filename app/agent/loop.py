@@ -87,9 +87,19 @@ def run_agent(
     # docs/specs/fedreg-reply-from-tool.md: the latest ok result of a replaces_answer tool, which
     # becomes the answer unless a terminal tool ends the run.
     kept: str | None = None
+    # docs/specs/agent-tool-failure.md: names of tools whose handler raised in this request.
+    failed: set[str] = set()
+    # docs/specs/agent-tool-failure-2.md: the latest ok result of a side_effects tool, the answer
+    # when the loop stops on a limit and no replaces_answer content was kept.
+    action_result: str | None = None
 
     def stopped(reason: str) -> AgentResult:
-        answer = kept if kept is not None else STOPPED_ANSWER
+        if kept is not None:
+            answer = kept
+        elif action_result is not None:
+            answer = action_result
+        else:
+            answer = STOPPED_ANSWER
         return AgentResult(answer=answer, stop_reason=reason, steps=steps, cost_usd=cost)
 
     while True:
@@ -168,12 +178,16 @@ def run_agent(
 
         for call in tool_calls:
             began = clock()
-            outcome = _run_tool_call(call, tools_by_name, context, read_external)
+            outcome = _run_tool_call(call, tools_by_name, context, read_external, failed)
+            if outcome.failed:
+                failed.add(call.function.name)
             tool = tools_by_name.get(call.function.name)
             if tool is not None and tool.reads_external and outcome.outcome == "ok":
                 read_external = True
             if tool is not None and tool.replaces_answer and outcome.outcome == "ok":
                 kept = outcome.content
+            if tool is not None and tool.side_effects and outcome.outcome == "ok":
+                action_result = outcome.content
             conversation.append(
                 {"role": "tool", "tool_call_id": call.id, "content": outcome.content}
             )
@@ -236,11 +250,18 @@ class _CallOutcome:
     detail: str = ""
     rejected: bool = False
     terminal: bool = False
+    failed: bool = False  # the handler was called and raised
 
 
 def _error(kind: str, message: str) -> str:
     return json.dumps({"error": kind, "message": message})
 
+
+# docs/specs/agent-tool-failure.md: the reply to a call of a tool that failed earlier in the request.
+UNAVAILABLE_MESSAGE = (
+    "This tool failed earlier in this request and is not called again. "
+    "Use another tool, or reply."
+)
 
 NOT_ALLOWED_MESSAGE = (
     "This action is not allowed after reading external content in this request. "
@@ -249,12 +270,18 @@ NOT_ALLOWED_MESSAGE = (
 
 
 def _run_tool_call(
-    call: Any, tools_by_name: dict[str, Tool], context: AgentContext, read_external: bool
+    call: Any,
+    tools_by_name: dict[str, Tool],
+    context: AgentContext,
+    read_external: bool,
+    failed: set[str],
 ) -> _CallOutcome:
     """Handle one tool call; never raises.
 
     After external content was read in this request, a side_effects tool is refused without
     running, so a tool result cannot trigger an action (docs/specs/agent-tool-guard.md).
+    A tool whose handler raised earlier in this request is refused without running, whatever
+    the arguments (docs/specs/agent-tool-failure.md).
     """
     name = call.function.name
     raw = call.function.arguments
@@ -300,11 +327,22 @@ def _run_tool_call(
             rejected=True,
         )
 
+    if name in failed:
+        return _CallOutcome(
+            content=_error("unavailable", UNAVAILABLE_MESSAGE),
+            outcome="unavailable",
+            arguments=arguments,
+            rejected=True,
+        )
+
     try:
         result = tool.handler(args, context)
     except ToolError as exc:
         return _CallOutcome(
-            content=_error(exc.kind, str(exc)), outcome=exc.kind, arguments=arguments
+            content=_error(exc.kind, str(exc)),
+            outcome=exc.kind,
+            arguments=arguments,
+            failed=True,
         )
     except Exception as exc:
         return _CallOutcome(
@@ -312,6 +350,7 @@ def _run_tool_call(
             outcome="error",
             arguments=arguments,
             detail=type(exc).__name__,
+            failed=True,
         )
     return _CallOutcome(content=result, outcome="ok", arguments=arguments, terminal=tool.terminal)
 
