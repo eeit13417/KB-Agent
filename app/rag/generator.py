@@ -11,6 +11,7 @@ from groq import Groq
 
 from app.config import settings
 from app.llm import cached_prompt_tokens, gemini_client
+from app.retry import call_with_retry, with_client_options
 
 if TYPE_CHECKING:
     # Type hints only: the retriever imports app.rag.hyde, which imports get_client from
@@ -58,6 +59,8 @@ class AnswerStats:
     model: str | None = None
     # Cached prompt tokens of the answer (docs/specs/prompt-caching.md)
     cached_tokens: int | None = None
+    # Retries before the answer began, over both providers (docs/specs/llm-retry.md)
+    retries: int = 0
 
 
 def stream_answer(
@@ -76,11 +79,17 @@ def stream_answer(
     # a half-written answer is never restarted (docs/specs/gemini-fallback.md).
     yielded = False
     try:
-        stream = get_client().chat.completions.create(
-            model=settings.groq_model,
-            messages=messages,
-            stream=True,
-            temperature=0.2,
+        # Only creating the stream is retried; an error while reading it is not
+        # (docs/specs/llm-retry.md).
+        client = with_client_options(get_client())
+        stream = call_with_retry(
+            lambda: client.chat.completions.create(
+                model=settings.groq_model,
+                messages=messages,
+                stream=True,
+                temperature=0.2,
+            ),
+            on_retry=lambda: _count_retry(stats),
         )
         for chunk in stream:
             # Groq sends token usage on the last chunk only.
@@ -116,13 +125,22 @@ def stream_answer(
             raise groq_error from gemini_error
 
 
+def _count_retry(stats: AnswerStats | None) -> None:
+    if stats is not None:
+        stats.retries += 1
+
+
 def _stream_gemini(client, messages: list[dict[str, str]], stats: AnswerStats | None) -> Iterator[str]:
-    stream = client.chat.completions.create(
-        model=settings.gemini_model,
-        messages=messages,
-        stream=True,
-        temperature=0.2,
-        stream_options={"include_usage": True},
+    client = with_client_options(client)
+    stream = call_with_retry(
+        lambda: client.chat.completions.create(
+            model=settings.gemini_model,
+            messages=messages,
+            stream=True,
+            temperature=0.2,
+            stream_options={"include_usage": True},
+        ),
+        on_retry=lambda: _count_retry(stats),
     )
     for chunk in stream:
         usage = getattr(chunk, "usage", None)

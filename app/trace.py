@@ -56,6 +56,8 @@ class ChatTrace:
     cached_tokens: int | None = None
     # Phone numbers replaced in the reply (docs/specs/phone-filter.md)
     phones_removed: int = 0
+    # Retries of LLM calls, routing and answer together (docs/specs/llm-retry.md)
+    llm_retries: int = 0
 
 
 def prompt_version() -> str:

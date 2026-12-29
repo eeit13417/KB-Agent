@@ -105,7 +105,11 @@ def test_key_set_gives_cached_openai_client_and_two_providers(monkeypatch, fresh
     assert len(providers) == 2
     assert providers[0].model == settings.groq_model
     gemini = _fields(providers[1])
-    assert gemini["client"] is client
+    # Derived from gemini_client() with our retry options (docs/specs/llm-retry.md, amendment 1).
+    assert gemini["client"].api_key == client.api_key
+    assert str(gemini["client"].base_url) == GEMINI_BASE_URL
+    assert gemini["client"].max_retries == 0
+    assert gemini["client"].timeout == settings.llm_timeout_s
     assert gemini["model"] == settings.gemini_model
     assert gemini["input_per_million"] == pytest.approx(0.30)
     assert gemini["output_per_million"] == pytest.approx(2.50)

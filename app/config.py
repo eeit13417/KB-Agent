@@ -39,6 +39,12 @@ class Settings(BaseSettings):
     daily_budget_usd: float = 0.5  # whole site, UTC day
     user_daily_budget_usd: float = 0.1  # per user, UTC day (docs/specs/per-user-budget.md)
 
+    # Retries of the LLM calls a user waits for (docs/specs/llm-retry.md)
+    llm_max_retries: int = 2  # retries after the first call; 0 turns retrying off
+    llm_retry_base_s: float = 0.5  # wait before the first retry, doubled for each one after
+    llm_retry_max_s: float = 2.0  # longest wait, and the longest Retry-After honoured
+    llm_timeout_s: float = 20.0  # timeout of each attempt
+
     # Trace of /chat requests (docs/specs/chat-trace.md)
     trace_file: str = ""  # also append traces to this JSONL file when set (local use)
     trace_questions: bool = False  # keep question text in traces (off in production)

@@ -13,6 +13,7 @@ import pydantic
 
 from app.agent.tools import AgentContext, Tool, ToolError
 from app.llm import cached_prompt_tokens
+from app.retry import call_with_retry
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,7 @@ class Step:
     arguments: dict | None = None  # tool steps: parsed arguments, when they parsed
     detail: str = ""
     cached_tokens: int | None = None  # ok model steps: cached prompt tokens (docs/specs/prompt-caching.md)
+    retries: int = 0  # model steps: retries made for this call (docs/specs/llm-retry.md)
 
 
 @dataclass(frozen=True)
@@ -104,13 +106,24 @@ def run_agent(
         response = None
         for provider in providers:
             began = clock()
+            # Failover happens only once this provider's retries are used up, or its error is
+            # not retryable (docs/specs/llm-retry.md).
+            retries = 0
+
+            def count_retry() -> None:
+                nonlocal retries
+                retries += 1
+
             try:
-                response = provider.client.chat.completions.create(
-                    model=provider.model,
-                    messages=list(conversation),  # a snapshot: the loop keeps appending
-                    tools=schemas,
-                    tool_choice="auto",
-                    temperature=0,
+                response = call_with_retry(
+                    lambda: provider.client.chat.completions.create(
+                        model=provider.model,
+                        messages=list(conversation),  # a snapshot: the loop keeps appending
+                        tools=schemas,
+                        tool_choice="auto",
+                        temperature=0,
+                    ),
+                    on_retry=count_retry,
                 )
             except Exception as exc:
                 steps.append(
@@ -120,6 +133,7 @@ def run_agent(
                         outcome="provider_error",
                         seconds=clock() - began,
                         detail=type(exc).__name__,
+                        retries=retries,
                     )
                 )
                 continue
@@ -130,6 +144,7 @@ def run_agent(
                     outcome="ok",
                     seconds=clock() - began,
                     cached_tokens=cached_prompt_tokens(getattr(response, "usage", None)),
+                    retries=retries,
                 )
             )
             cost += _call_cost(response, provider)

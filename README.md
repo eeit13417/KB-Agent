@@ -23,8 +23,8 @@ conversation to a person.
   content, no unofficial links in replies and no unofficial phone numbers. A fourth stops the
   model from summarizing Federal Register documents it has not read. Each rule's effect is
   measured, and so is what it does not stop.
-- **Two providers.** If Groq fails, Gemini takes over, on the live site too. The two models
-  were compared on the same test set.
+- **Two providers.** If Groq still fails after short retries, Gemini takes over, on the
+  live site too. The two models were compared on the same test set.
 - **An MCP server.** Claude Code, Claude Desktop or any other MCP client can search the
   knowledge base and ask it questions through three read-only tools.
 - **A trace for every request**: latency by stage, tokens, cost, model, prompt version,
@@ -73,6 +73,11 @@ flowchart LR
 - **Routing and answers** go to Groq (`openai/gpt-oss-120b`) first. If Groq fails and a
   Gemini key is set, they fall back to Gemini (`gemini-3.5-flash-lite`). An answer switches
   models only before its first word reaches the user.
+- **Retries before fallback.** A connection error, a timeout, or HTTP 408, 409, 429 or 5xx
+  is retried up to twice, after 0.5 s and then 1 s, with jitter. A provider's `Retry-After`
+  is honoured up to 2 s; a longer one goes straight to the fallback. Each attempt times out
+  after 20 s. Errors that a retry cannot fix, such as a rejected key (401), fall back at
+  once, and a stream that fails after it started is never retried.
 - **The router defaults to the answering pipeline.** If it calls no tool or fails, the
   message is answered there, so a provider outage or an injected instruction cannot bypass
   the evaluated answers.
@@ -210,6 +215,7 @@ locally to the file set in `TRACE_FILE`. The fields are:
 - tokens (and how many Groq served from its prompt cache) and cost, with routing included;
 - whether the answer declined, and any error;
 - each agent step and its outcome;
+- how many model calls were retried;
 - how many links and phone numbers were removed.
 
 The production site does not record the question text (`TRACE_QUESTIONS=false`). From
@@ -237,7 +243,7 @@ Pull request descriptions say which work an AI agent wrote, along with the chang
 results. The specs are private working notes and are not in the repository.
 
 `main` is protected, and every change goes through a pull request. CI runs:
-- the backend tests (more than 1,100);
+- the backend tests (more than 1,200);
 - the frontend build;
 - for changes to `app/`, `eval/` or `data/`, the 20-question quick set against a dump of
   the knowledge base. It reports in the job summary and does not block the merge.

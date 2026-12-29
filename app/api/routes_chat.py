@@ -53,6 +53,11 @@ def _ms(seconds: float) -> int:
     return round(seconds * 1000)
 
 
+def _routing_retries(route: Route) -> int:
+    """Retries of the routing's model calls (docs/specs/llm-retry.md)."""
+    return sum(s.retries for s in route.result.steps if s.kind == "model")
+
+
 def _agent_steps(route: Route) -> list[dict]:
     # No arguments, so no question text in the trace. Model steps carry their cached prompt
     # tokens; tool steps have no such key (docs/specs/prompt-caching.md).
@@ -185,6 +190,7 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
             links_removed=filters.links_removed,
             cached_tokens=stats.cached_tokens,
             phones_removed=filters.phones_removed,
+            llm_retries=_routing_retries(route) + stats.retries,
         )
 
     hidden_steps = [
@@ -304,6 +310,7 @@ def _agent_response(
             agent_stop_reason=route.result.stop_reason,
             links_removed=filtered.links_removed,
             phones_removed=filtered.phones_removed,
+            llm_retries=_routing_retries(route),
         )
 
     def events() -> Iterator[str]:
