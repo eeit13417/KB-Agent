@@ -17,6 +17,7 @@ from app.agent.tools import AgentContext, Tool
 from app.config import settings
 from app.llm import gemini_client
 from app.rag.generator import get_client
+from app.retry import with_client_options
 
 ROUTER_PROMPT = """You route messages for a support assistant on U.S. federal labor regulations. Choose one tool.
 - answer_regulation_question: the default. Use it for every question about labor laws or regulations, federal or not, current or past, including a Federal Register rule the user names, how to contact the Department of Labor, its Wage and Hour Division or OSHA (such as a phone number or an office), and questions you think the knowledge base may not cover. The answering step says when it has no answer.
@@ -72,7 +73,7 @@ def default_providers() -> list[Provider]:
     """Groq first; Gemini second when its key is set (docs/specs/gemini-fallback.md)."""
     providers = [
         Provider(
-            get_client(),
+            with_client_options(get_client()),
             settings.groq_model,
             settings.input_per_million,
             settings.output_per_million,
@@ -83,7 +84,7 @@ def default_providers() -> list[Provider]:
     if gemini is not None:
         providers.append(
             Provider(
-                gemini,
+                with_client_options(gemini),
                 settings.gemini_model,
                 settings.gemini_input_per_million,
                 settings.gemini_output_per_million,
