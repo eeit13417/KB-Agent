@@ -15,6 +15,13 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.5-flash-lite"  # docs/specs/gemini-fallback.md
     gemini_input_per_million: float = 0.30
     gemini_output_per_million: float = 2.50
+    # Claude, compared in the evaluation only; the app never calls it
+    # (docs/specs/claude-comparison.md). An empty key lets the SDK find credentials itself.
+    anthropic_api_key: str = ""
+    claude_model: str = "claude-opus-5-5"
+    claude_effort: str = "medium"
+    claude_input_per_million: float = 4.0
+    claude_output_per_million: float = 20.0
     groq_model: str = "openai/gpt-oss-120b"
     groq_api_key: str = ""
     llm_provider: str = "groq"
