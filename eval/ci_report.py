@@ -21,6 +21,13 @@ from eval.metrics import percentile
 
 VERDICT_ORDER = ("correct", "partial", "incorrect")
 LOG_LINES = 20
+# Correct answers this far below the baseline's mean per run block the merge
+# (docs/specs/eval-ci-gate.md)
+MAX_DROP = 2
+
+
+def gate(baseline: list[dict], new: list[dict] | None) -> list[str]:
+    raise NotImplementedError
 
 
 def _runs(rows: list[dict]) -> int:
