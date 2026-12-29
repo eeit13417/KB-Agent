@@ -1309,18 +1309,45 @@ for "overtime" limited to proposed rules, run locally a few minutes later.
 
 `.github/workflows/eval-quick.yml` runs the 20-question quick set on pull requests that change
 `app/`, `eval/`, `data/`, `pyproject.toml`, `uv.lock` or the workflow, and on manual runs
-(docs/specs/eval-ci.md). It restores a dump of the local knowledge base into a Postgres
+(docs/specs/eval-ci.md, docs/specs/eval-ci-gate.md). The job, `Quick set`, starts on every
+pull request, because GitHub keeps a required check pending forever when its workflow does
+not run; when none of those paths changed, it says so in the job summary and passes at once. It restores a dump of the local knowledge base into a Postgres
 service container (Neon and the live site are never touched), runs
 `python -m eval.run_eval --label ci --quick`, and writes `python -m eval.ci_report` to the
 job summary: correct answers against the baseline's mean per run, questions broken and fixed,
 declines, expected source in context, P50 latency and a per-question table.
 
-The job only reports. One run of 20 questions against the baseline's three is too noisy to
-block a merge; rounds are still decided by three full runs against targets fixed in a spec.
-A run stopped by the daily limit exits 75 and the report says it did not finish; the eval
-cache is saved either way, so the next run continues from where it stopped. An invalid or
-revoked key is a setup error: the report says the run did not finish, and the job fails.
-Pull requests from forks get no `GROQ_API_KEY` secret and skip the run.
+The job blocks the merge (`python -m eval.ci_report --gate`; the report starts with a
+**Merge check** line and the reasons). It fails when:
+
+1. a question answered `correct` in every baseline run is now `incorrect` (`partial` does not
+   count);
+2. correct answers are 2 or more below the baseline's mean per run (against 13.67: 11 or
+   fewer);
+3. the run did not finish (the daily token limit, a provider error, a crash) or left a
+   question unjudged: nothing was verified.
+
+Latency, `partial` verdicts and questions not correct in every baseline run never block.
+Rounds are still decided by three full runs against targets fixed in a spec; the gate only
+stops clear regressions.
+
+The rules come from the measured noise of the quick set. From r6 to r20b every round had 12
+to 14 correct per run. In the four rounds with fresh answers checked (r11, r11b, r17 runs
+4–6, r20b), 13 questions were correct in almost every run, including the 3 that must be
+declined; the only exceptions (c053 `partial` once, c145 `incorrect` once) came in rounds
+that changed the prompt and were rejected. Five questions were `incorrect` in every run
+(c064, h002, h013, y001, y003), h043 was always `partial`, and h047 moved between `correct`
+and `partial`. The CI eval cache keys answers by question, full prompt and model, and
+verdicts by answer text, so a pull request gets new answers, and new noise, only for the
+questions whose prompt it changes.
+
+A run stopped by the daily limit exits 75 and fails the merge check as "did not finish"; the
+eval cache is saved either way, so a later run continues from where it stopped. An invalid or
+revoked key is a setup error and also fails. Pull requests from forks get no `GROQ_API_KEY`
+secret; on a relevant change the job fails, since nothing was verified.
+
+**A false alarm** is merged by the owner as administrator, with the reason in the pull
+request. Re-running the job does not help: unchanged answers come back from the cache.
 
 The runner has no GPU, so the embedding model runs on its CPU and the report's P50 latency
 (1.5 to 1.6 s in the first runs) is higher than the baseline's, measured locally on a GPU
