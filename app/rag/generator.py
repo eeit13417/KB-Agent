@@ -58,6 +58,8 @@ class AnswerStats:
     model: str | None = None
     # Cached prompt tokens of the answer (docs/specs/prompt-caching.md)
     cached_tokens: int | None = None
+    # Retries before the answer began, over both providers (docs/specs/llm-retry.md)
+    retries: int = 0
 
 
 def stream_answer(

@@ -42,6 +42,7 @@ class Step:
     arguments: dict | None = None  # tool steps: parsed arguments, when they parsed
     detail: str = ""
     cached_tokens: int | None = None  # ok model steps: cached prompt tokens (docs/specs/prompt-caching.md)
+    retries: int = 0  # model steps: retries made for this call (docs/specs/llm-retry.md)
 
 
 @dataclass(frozen=True)
