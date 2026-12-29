@@ -1,6 +1,6 @@
-"""Request limits per user and a daily budget for the whole site.
+"""Request limits and a daily budget per user, and a daily budget for the whole site.
 
-Spec: docs/specs/rate-limit.md
+Specs: docs/specs/rate-limit.md, docs/specs/per-user-budget.md
 """
 
 import logging
@@ -24,6 +24,7 @@ RESERVED_COST_USD: float = 0.002
 MINUTE_MESSAGE = "You are sending questions too quickly. Please wait a moment and try again."
 DAY_MESSAGE = "You have reached today's question limit. Please come back tomorrow."
 BUDGET_MESSAGE = "The demo has reached its daily limit. Please come back tomorrow."
+USER_BUDGET_MESSAGE = "You have reached today's usage limit. Please come back tomorrow."
 
 _MINUTE = timedelta(seconds=60)
 # Any constant works, as long as nothing else in this database locks on the same number.
@@ -54,13 +55,22 @@ def _seconds_until(moment: datetime, now: datetime) -> int:
     return math.ceil((moment - now).total_seconds())
 
 
-def decide(request_times: Sequence[datetime], spent_today: float, now: datetime) -> Rejection | None:
+def decide(
+    request_times: Sequence[datetime],
+    spent_today: float,
+    now: datetime,
+    user_spent_today: float = 0.0,
+) -> Rejection | None:
     """The first limit that rejects this request, longest wait first, or None to allow it."""
     today = day_start(now)
     until_midnight = _seconds_until(today + timedelta(days=1), now)
 
     if sum(t >= today for t in request_times) >= settings.rate_limit_per_day:
         return Rejection(429, DAY_MESSAGE, until_midnight)
+
+    # The user's own cost, before the site's: it is this user's use that ends their day.
+    if user_spent_today + RESERVED_COST_USD > settings.user_daily_budget_usd:
+        return Rejection(429, USER_BUDGET_MESSAGE, until_midnight)
 
     if spent_today + RESERVED_COST_USD > settings.daily_budget_usd:
         return Rejection(503, BUDGET_MESSAGE, until_midnight)
@@ -101,7 +111,14 @@ def admit(session: Session, user_id: int) -> int:
         )
     )
 
-    rejection = decide(request_times, spent_today, now)
+    user_spent_today = session.scalar(
+        select(func.coalesce(func.sum(UsageRecord.cost_usd), 0.0)).where(
+            UsageRecord.user_id == user_id,
+            UsageRecord.created_at >= today,
+        )
+    )
+
+    rejection = decide(request_times, spent_today, now, user_spent_today)
     if rejection is not None:
         session.rollback()
         raise LimitExceeded(rejection)
