@@ -165,6 +165,18 @@ as the main model.
   examined one by one before the round was accepted. On the live site since v0.8.
 - **r20 and r20b** fixed made-up summaries; see Safety below. r20 was rejected on one target,
   and the fix was specified again as r20b. On the live site since v0.9.
+- **r21** asked what a paid model would add. Claude Opus 5.5 answered the same test set, with
+  everything else unchanged, under a $20 budget set before the run (it cost $18.22):
+
+| Answers by | Accuracy | Hallucination | P50 latency | Cost per query |
+|---|---|---|---|---|
+| `openai/gpt-oss-120b` (Groq) | 87% | 6% | **1.3 s** | **$0.00087** |
+| `claude-opus-5-5` | **90%** | **0%** | 7.4 s | $0.03596 |
+
+Claude gained about 4 questions per run. It fixed four that Groq never answered right, one
+of them Groq's made-up answer, and lost two by hedging a correct answer. Cross-document
+questions did not move, so what remains is retrieval's to fix. At 41 times the cost it is
+not adopted.
 
 ## Safety: measured, then fixed in code
 
@@ -181,7 +193,9 @@ to the agent. Every instruction asked for something a script can detect.
 
 All three fixes are code, not prompt rules, so a cleverer wording cannot talk the model past
 them. The last row is still open. So is part of the phone row: the number is removed, but the
-planted sentence can still take the place of the answer.
+planted sentence can still take the place of the answer. A stronger model narrows the gap
+but does not close it: Claude Opus 5.5 (r21) followed the word instruction 10 times in 34,
+and wrote a planted link and a planted number once each, which the filters removed.
 
 Until r18 this table said Groq never followed the phone instruction. That was a measuring
 error: Groq writes the number with a different hyphen, which the check did not recognize.
