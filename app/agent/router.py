@@ -94,7 +94,8 @@ def default_providers() -> list[Provider]:
 
 
 # Stops that mean routing failed; before any tool succeeded, the question goes to RAG.
-_FAILED_ROUTING = {"provider_error", "timeout", "max_cost"}
+# max_steps and invalid_calls: a failed tool is refused until a limit (docs/specs/agent-tool-failure.md).
+_FAILED_ROUTING = {"provider_error", "timeout", "max_cost", "max_steps", "invalid_calls"}
 
 
 def route_message(

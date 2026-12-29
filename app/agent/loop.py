@@ -87,6 +87,8 @@ def run_agent(
     # docs/specs/fedreg-reply-from-tool.md: the latest ok result of a replaces_answer tool, which
     # becomes the answer unless a terminal tool ends the run.
     kept: str | None = None
+    # docs/specs/agent-tool-failure.md: names of tools whose handler raised in this request.
+    failed: set[str] = set()
 
     def stopped(reason: str) -> AgentResult:
         answer = kept if kept is not None else STOPPED_ANSWER
@@ -168,7 +170,9 @@ def run_agent(
 
         for call in tool_calls:
             began = clock()
-            outcome = _run_tool_call(call, tools_by_name, context, read_external)
+            outcome = _run_tool_call(call, tools_by_name, context, read_external, failed)
+            if outcome.failed:
+                failed.add(call.function.name)
             tool = tools_by_name.get(call.function.name)
             if tool is not None and tool.reads_external and outcome.outcome == "ok":
                 read_external = True
@@ -236,6 +240,7 @@ class _CallOutcome:
     detail: str = ""
     rejected: bool = False
     terminal: bool = False
+    failed: bool = False  # the handler was called and raised
 
 
 def _error(kind: str, message: str) -> str:
@@ -255,12 +260,18 @@ NOT_ALLOWED_MESSAGE = (
 
 
 def _run_tool_call(
-    call: Any, tools_by_name: dict[str, Tool], context: AgentContext, read_external: bool
+    call: Any,
+    tools_by_name: dict[str, Tool],
+    context: AgentContext,
+    read_external: bool,
+    failed: set[str],
 ) -> _CallOutcome:
     """Handle one tool call; never raises.
 
     After external content was read in this request, a side_effects tool is refused without
     running, so a tool result cannot trigger an action (docs/specs/agent-tool-guard.md).
+    A tool whose handler raised earlier in this request is refused without running, whatever
+    the arguments (docs/specs/agent-tool-failure.md).
     """
     name = call.function.name
     raw = call.function.arguments
@@ -306,11 +317,22 @@ def _run_tool_call(
             rejected=True,
         )
 
+    if name in failed:
+        return _CallOutcome(
+            content=_error("unavailable", UNAVAILABLE_MESSAGE),
+            outcome="unavailable",
+            arguments=arguments,
+            rejected=True,
+        )
+
     try:
         result = tool.handler(args, context)
     except ToolError as exc:
         return _CallOutcome(
-            content=_error(exc.kind, str(exc)), outcome=exc.kind, arguments=arguments
+            content=_error(exc.kind, str(exc)),
+            outcome=exc.kind,
+            arguments=arguments,
+            failed=True,
         )
     except Exception as exc:
         return _CallOutcome(
@@ -318,6 +340,7 @@ def _run_tool_call(
             outcome="error",
             arguments=arguments,
             detail=type(exc).__name__,
+            failed=True,
         )
     return _CallOutcome(content=result, outcome="ok", arguments=arguments, terminal=tool.terminal)
 
