@@ -28,6 +28,17 @@ def cached_prompt_tokens(usage) -> int:
         return 0
 
 
+def ollama_client() -> OpenAI:
+    """The client for Ollama's OpenAI-compatible endpoint at settings.ollama_base_url; the same
+    object on every call while the settings are unchanged (docs/specs/ollama-local.md)."""
+    raise NotImplementedError
+
+
+def local_mode() -> bool:
+    """True when LLM_PROVIDER is "ollama" (docs/specs/ollama-local.md)."""
+    raise NotImplementedError
+
+
 @lru_cache(maxsize=1)
 def _client(api_key: str) -> OpenAI:
     return OpenAI(api_key=api_key, base_url=GEMINI_BASE_URL)

@@ -93,6 +93,12 @@ def default_providers() -> list[Provider]:
     return providers
 
 
+def router_limits() -> Limits:
+    """ROUTER_LIMITS, with timeout_s = settings.ollama_timeout_s in local mode
+    (docs/specs/ollama-local.md)."""
+    raise NotImplementedError
+
+
 # Stops that mean routing failed; before any tool succeeded, the question goes to RAG.
 # max_steps and invalid_calls: a failed tool is refused until a limit (docs/specs/agent-tool-failure.md).
 _FAILED_ROUTING = {"provider_error", "timeout", "max_cost", "max_steps", "invalid_calls"}
@@ -103,8 +109,10 @@ def route_message(
     tools: list[Tool],
     providers: list[Provider],
     context: AgentContext,
-    limits: Limits = ROUTER_LIMITS,
+    limits: Limits | None = None,
 ) -> Route:
+    if limits is None:
+        limits = ROUTER_LIMITS  # stub: docs/specs/ollama-local.md resolves this with router_limits()
     messages = [
         {"role": "system", "content": ROUTER_PROMPT},
         {"role": "user", "content": query},

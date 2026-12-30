@@ -32,6 +32,8 @@ class Provider:
     output_per_million: float
     # Price of cached input tokens; None prices them at input_per_million (docs/specs/prompt-caching.md)
     cached_input_per_million: float | None = None
+    # Sent as reasoning_effort on every model call when not None (docs/specs/ollama-local.md)
+    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True)

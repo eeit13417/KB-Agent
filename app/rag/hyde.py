@@ -6,6 +6,7 @@ Spec: docs/specs/current-rule-retrieval.md
 import logging
 
 from app.config import settings
+from app.llm import ollama_client  # noqa: F401  (imported by name so tests can patch it)
 from app.rag.generator import get_client  # noqa: F401  (imported by name so tests can patch it)
 
 logger = logging.getLogger(__name__)

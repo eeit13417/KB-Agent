@@ -24,7 +24,12 @@ class Settings(BaseSettings):
     claude_output_per_million: float = 20.0
     groq_model: str = "openai/gpt-oss-120b"
     groq_api_key: str = ""
-    llm_provider: str = "groq"
+    llm_provider: str = "groq"  # "groq", or "ollama" for local mode (docs/specs/ollama-local.md)
+    # Local mode: every model call goes to Ollama on this machine (docs/specs/ollama-local.md)
+    ollama_base_url: str = "http://localhost:11434/v1"
+    ollama_model: str = "kb-qwen3"  # created from ollama/Modelfile
+    ollama_timeout_s: float = 120.0  # each Ollama call, and the router's limit in local mode
+    ollama_router_thinking: bool = True  # False sends reasoning_effort="none" when routing
     embedding_model: str = "BAAI/bge-m3"
     embedding_dim: int = 1024
 
