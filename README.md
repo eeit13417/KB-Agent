@@ -271,7 +271,7 @@ Pull request descriptions say which work an AI agent wrote, along with the chang
 results. The specs are private working notes and are not in the repository.
 
 `main` is protected, and every change goes through a pull request. CI runs:
-- the backend tests (more than 1,200);
+- the backend tests (more than 1,300);
 - the frontend build;
 - for changes to `app/`, `eval/` or `data/`, the 20-question quick set against a dump of
   the knowledge base. It reports in the job summary and blocks the merge when a question
@@ -285,7 +285,7 @@ Gemini is optional.
 
 ```bash
 cp .env.example .env              # then set GROQ_API_KEY and JWT_SECRET
-docker compose up -d postgres redis
+docker compose up -d postgres
 uv sync
 uv run python -m scripts.init_db
 ```
@@ -363,7 +363,7 @@ Secret Manager.
 
 The deploy source is made with `git archive`, so that only committed files are uploaded:
 `gcloud run deploy --source` would otherwise upload untracked local files. Each deploy is
-tagged (`v0.1` to `v0.9`). The MCP server is a local tool and is not deployed as a service.
+tagged (`v0.1` to `v0.12`). The MCP server is a local tool and is not deployed as a service.
 
 The page itself (`index.html`) is served with `Cache-Control: no-cache`, so a returning
 visitor gets the new frontend after a deploy. The JavaScript and CSS files have content
@@ -371,6 +371,34 @@ hashes in their names and are cached as usual.
 
 Running for free has one cost: an idle instance is shut down, and the first request after
 that loads the embedding model, which takes about 40 to 50 seconds.
+
+## Where it departs from the plan
+
+The project followed a written plan. Four of its requirements were changed on purpose:
+
+- **Ingestion is a command-line job, not a background task.** The plan asked for ingestion
+  to run as a background task rather than inside an HTTP request. Nothing is ingested
+  through the app: there is no upload endpoint, and the knowledge base is built offline with
+  `python -m app.ingest.run`, which is safe to re-run (each document is replaced in one
+  transaction). Without uploads, a task queue would have nothing to queue; it becomes
+  necessary once users can add documents.
+- **Citations come from the retrieved chunks, not from the model.** The plan asked for
+  citations validated against a schema, with a repair loop when validation fails. Here the
+  citation list is built in code from the chunks that were retrieved (title, section,
+  source URL), so it cannot be malformed and needs no repair. The labels the model writes
+  inside its answer, such as `[29 CFR Part 531 § 531.52]`, are not checked against that
+  list. Tool arguments are validated as planned: a Pydantic model rejects bad arguments,
+  the error goes back to the model to correct, and more than two rejected calls stop the
+  loop.
+- **Redis is not used.** The plan put rate limits and caching in Redis. The limits are kept
+  in Postgres instead: a table of usage records, checked under an advisory lock, so the
+  database is the only stateful service in production. Answers are not cached.
+  `docker-compose.yml` still defines a Redis container, which the app never connects to.
+- **Traces are JSON lines, not Langfuse.** The plan asked for traces in Langfuse. Every
+  request writes one JSON line instead (see [Observability](#observability)), to Cloud
+  Logging or a local file, which needs no other service to host or pay for. The cost is
+  that there is no trace interface: a request is read with a log query, and comparisons
+  across runs live in the evaluation results.
 
 ## Known limitations
 
@@ -392,5 +420,5 @@ that loads the embedding model, which takes about 40 to 50 seconds.
 | `app/api/` | FastAPI routes: auth, chat (server-sent events), admin |
 | `eval/` | Test set, evaluation runners, judge calibration, results of every round |
 | `frontend/` | React + Vite chat and admin page |
-| `scripts/` | Downloaders and database setup |
+| `scripts/` | Downloaders, database setup and the demo script ([docs/demo.md](docs/demo.md)) |
 | `tests/` | Unit and API tests |
