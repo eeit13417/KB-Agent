@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from groq import Groq
 
 from app.config import settings
-from app.llm import cached_prompt_tokens, gemini_client
+from app.llm import cached_prompt_tokens, gemini_client, local_mode, ollama_client
 from app.retry import call_with_retry, with_client_options
 
 if TYPE_CHECKING:
@@ -66,7 +66,7 @@ class AnswerStats:
 def stream_answer(
     question: str, chunks: list[RetrievedChunk], stats: AnswerStats | None = None
 ) -> Iterator[str]:
-    if settings.llm_provider != "groq":
+    if settings.llm_provider not in ("groq", "ollama"):
         raise ValueError(f"unsupported LLM_PROVIDER: {settings.llm_provider}")
 
     # Nothing retrieved means nothing to ground an answer on; don't spend quota asking.
@@ -75,6 +75,15 @@ def stream_answer(
         return
 
     messages = build_messages(question, chunks)
+    if local_mode():
+        # The local model alone, with no cloud fallback: an error is raised as it is
+        # (docs/specs/ollama-local.md). ollama_client() already has max_retries=0 and the
+        # Ollama timeout; thinking is off for answers.
+        yield from _stream_with_usage(
+            ollama_client(), settings.ollama_model, messages, stats, reasoning_effort="none"
+        )
+        return
+
     # Groq first. If it fails before any text, Gemini answers instead (when its key is set);
     # a half-written answer is never restarted (docs/specs/gemini-fallback.md).
     yielded = False
@@ -131,14 +140,22 @@ def _count_retry(stats: AnswerStats | None) -> None:
 
 
 def _stream_gemini(client, messages: list[dict[str, str]], stats: AnswerStats | None) -> Iterator[str]:
-    client = with_client_options(client)
+    return _stream_with_usage(with_client_options(client), settings.gemini_model, messages, stats)
+
+
+def _stream_with_usage(
+    client, model: str, messages: list[dict[str, str]], stats: AnswerStats | None, **extra
+) -> Iterator[str]:
+    """Stream an answer from an OpenAI-compatible endpoint that reports usage on a final chunk
+    (Gemini, Ollama), filling `stats`. Only creating the stream is retried."""
     stream = call_with_retry(
         lambda: client.chat.completions.create(
-            model=settings.gemini_model,
+            model=model,
             messages=messages,
             stream=True,
             temperature=0.2,
             stream_options={"include_usage": True},
+            **extra,
         ),
         on_retry=lambda: _count_retry(stats),
     )
@@ -151,5 +168,5 @@ def _stream_gemini(client, messages: list[dict[str, str]], stats: AnswerStats | 
         text = chunk.choices[0].delta.content if chunk.choices else None
         if text:
             if stats is not None:
-                stats.model = settings.gemini_model
+                stats.model = model
             yield text

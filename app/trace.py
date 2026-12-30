@@ -73,11 +73,14 @@ def cost_usd(
     cached_tokens: int | None = None,
 ) -> float | None:
     """The answer's price in USD at the configured per-million-token prices: Gemini's for the
-    Gemini model, Groq's otherwise (docs/specs/gemini-fallback.md). On Groq, cached prompt
+    Gemini model, nothing for the local Ollama model, Groq's otherwise
+    (docs/specs/gemini-fallback.md, docs/specs/ollama-local.md). On Groq, cached prompt
     tokens are priced at the cached-input price; Gemini ignores them
     (docs/specs/prompt-caching.md)."""
     if prompt_tokens is None or completion_tokens is None:
         return None
+    if model is not None and model == settings.ollama_model:
+        return 0.0  # the local model runs on this machine (docs/specs/ollama-local.md)
     if model is not None and model == settings.gemini_model:
         return (
             prompt_tokens * settings.gemini_input_per_million / 1e6

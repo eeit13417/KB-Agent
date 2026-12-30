@@ -16,6 +16,9 @@ Four parts, each run --runs times:
 Every model call goes through eval.run_eval.cached_call, keyed by run, so a run stopped by the
 daily token limit continues where it stopped when the same command is run again.
 
+With --provider ollama, routing, rewrites, passages and answers all use the local Ollama model
+(docs/specs/ollama-local.md); the judge stays on Groq.
+
 With --provider gemini, routing (parts 1, 3 and 4) uses the Gemini model alone, with no Groq
 fallback, and part 2's answers come from Gemini (docs/specs/gemini-fallback.md).
 
@@ -341,16 +344,21 @@ def main() -> None:
     embed_query("warm up")  # load the embedding model before the first search
     passages = CachedPassages()
     app.rag.retriever.passage_or_none = passages
-    rewrites = CachedRewrites()
-    app.rag.condense.get_client = lambda: rewrites
-    if args.provider == "gemini":
-        # One provider, no Groq fallback, so every routing decision is Gemini's.
-        routing = CachedRouting(get_client=gemini_client)
-        providers = [Provider(routing, settings.gemini_model,
-                              settings.gemini_input_per_million, settings.gemini_output_per_million)]
+    if args.provider == "ollama":
+        # Routing, rewrites, passages and answers on the local model (docs/specs/ollama-local.md).
+        rewrites, routing, providers = run_eval.local_side()
+        print(run_eval.ollama_note())
     else:
-        routing = CachedRouting()
-        providers = [Provider(routing, settings.groq_model, INPUT_PER_MILLION, OUTPUT_PER_MILLION)]
+        rewrites = CachedRewrites()
+        app.rag.condense.get_client = lambda: rewrites
+        if args.provider == "gemini":
+            # One provider, no Groq fallback, so every routing decision is Gemini's.
+            routing = CachedRouting(get_client=gemini_client)
+            providers = [Provider(routing, settings.gemini_model,
+                                  settings.gemini_input_per_million, settings.gemini_output_per_million)]
+        else:
+            routing = CachedRouting()
+            providers = [Provider(routing, settings.groq_model, INPUT_PER_MILLION, OUTPUT_PER_MILLION)]
 
     routes = args.provider != "claude"
     if not routes:

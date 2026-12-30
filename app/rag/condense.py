@@ -6,8 +6,8 @@ Spec: docs/specs/multi-turn.md
 import logging
 
 from app.config import settings
-from app.llm import ollama_client  # noqa: F401  (imported by name so tests can patch it)
-from app.rag.generator import get_client  # noqa: F401  (imported by name so tests can patch it)
+from app.llm import local_mode, ollama_client  # ollama_client by name, so tests can patch it
+from app.rag.generator import get_client  # by name, so tests can patch it
 
 logger = logging.getLogger(__name__)
 
@@ -29,8 +29,9 @@ def rewrite_question(question: str, previous: list[str]) -> str:
     """
     recent = previous[-settings.history_turns:] if settings.history_turns > 0 else []
     conversation = "\n".join(f"User: {item}" for item in recent)
-    response = get_client().chat.completions.create(
-        model=settings.rewrite_model,
+    client, model = _client_and_model()
+    response = client.chat.completions.create(
+        model=model,
         messages=[
             {
                 "role": "user",
@@ -63,3 +64,10 @@ def standalone_question(question: str, previous: list[str]) -> str:
     if not rewrite or len(rewrite) > MAX_QUESTION_CHARS:
         return question
     return rewrite
+
+
+def _client_and_model():
+    """The local model in local mode (docs/specs/ollama-local.md), Groq's otherwise."""
+    if local_mode():
+        return ollama_client(), settings.ollama_model
+    return get_client(), settings.rewrite_model
