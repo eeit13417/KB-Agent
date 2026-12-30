@@ -1478,8 +1478,9 @@ For the record, not targets:
 `app/`, `eval/`, `data/`, `pyproject.toml`, `uv.lock` or the workflow, and on manual runs
 (docs/specs/eval-ci.md, docs/specs/eval-ci-gate.md). The job, `Quick set`, starts on every
 pull request, because GitHub keeps a required check pending forever when its workflow does
-not run; when none of those paths changed, it says so in the job summary and passes at once. It restores a dump of the local knowledge base into a Postgres
-service container (Neon and the live site are never touched), runs
+not run; when none of those paths changed, it says so in the job summary and passes at once.
+It restores a dump of the local knowledge base into a Postgres service container (Neon and
+the live site are never touched), runs
 `python -m eval.run_eval --label ci --quick`, and writes `python -m eval.ci_report` to the
 job summary: correct answers against the baseline's mean per run, questions broken and fixed,
 declines, expected source in context, P50 latency and a per-question table.
