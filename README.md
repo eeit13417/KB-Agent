@@ -317,6 +317,10 @@ cd frontend && npm install && npm run dev  # UI on :5173
 Postgres listens on host port 5433. Run the tests with `uv run pytest` and the evaluation
 with `uv run python -m eval.run_eval --label mine --runs 3`.
 
+To reproduce the recorded demos locally (the agent switching tools, a failing Federal
+Register, a planted instruction stopped by the link filter), follow
+[docs/demo.md](docs/demo.md).
+
 ## Use it from an MCP client
 
 `app/mcp_server.py` serves the knowledge base to MCP clients such as Claude Code and Claude
