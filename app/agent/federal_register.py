@@ -1,6 +1,7 @@
 """A live search of the Federal Register for the Department of Labor's newest documents.
 
-Spec: docs/specs/agent-loop.md, docs/specs/fedreg-abstracts.md, docs/specs/fedreg-reply-from-tool.md
+Spec: docs/specs/agent-loop.md, docs/specs/fedreg-abstracts.md, docs/specs/fedreg-reply-from-tool.md,
+docs/specs/demo-tools.md
 """
 
 from typing import Literal
@@ -16,8 +17,9 @@ from app.agent.tools import (
     ToolPermissionDenied,
     ToolTimeout,
 )
+from app.config import settings
 
-API_URL = "https://www.federalregister.gov/api/v1/documents.json"
+API_URL = "https://www.federalregister.gov/api/v1/documents.json"  # the setting's default
 AGENCY = "labor-department"
 MAX_RESULTS = 5
 TIMEOUT_S = 5.0
@@ -101,7 +103,7 @@ _TYPE_CODES = {"rule": "RULE", "proposed_rule": "PRORULE"}
 
 def _get(client: httpx.Client, params: list[tuple[str, str | int]]) -> httpx.Response:
     try:
-        return client.get(API_URL, params=params)
+        return client.get(settings.federal_register_url, params=params)
     except httpx.TimeoutException as exc:
         raise ToolTimeout("The Federal Register did not answer in time.") from exc
     except httpx.HTTPError as exc:

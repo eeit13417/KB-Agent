@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     trace_file: str = ""  # also append traces to this JSONL file when set (local use)
     trace_questions: bool = False  # keep question text in traces (off in production)
 
+    # Address of the Federal Register search; pointed at an unreachable address to demo a
+    # failing tool locally (docs/specs/demo-tools.md)
+    federal_register_url: str = "https://www.federalregister.gov/api/v1/documents.json"
+
     # Signed-in users with these emails see the admin page (docs/specs/agent-actions.md)
     admin_emails: str = ""  # comma-separated
 
