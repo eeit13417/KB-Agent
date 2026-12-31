@@ -15,13 +15,15 @@ results from triggering actions, r15 removed unofficial links from replies, r18 
 unofficial phone numbers, r19 answered questions about contacting an agency instead of
 handing them off, r20b made the reply after a Federal Register search the official abstracts
 instead of the model's summary, and r22b stopped the agent from calling a service that had
-just failed. So the quality figures below are the same for r10b and all seven. Four more
+just failed. So the quality figures below are the same for r10b and all seven. Five more
 rounds were measurements rather than changes to the answers: r16 compared Gemini with Groq
 and kept it as a fallback only, r17 measured Groq's prompt cache, which saves about 4% a
 query, r21 compared a paid model, Claude Opus 5.5, which answered 3 points more questions
 correctly at 41 times the cost, and r23 ran the whole app on a local model, Qwen3 8B through
 Ollama, which costs nothing and sends no question to a cloud model but answered 9 points
-fewer correctly and hallucinated four times as often. From the baseline
+fewer correctly and hallucinated four times as often, and r24 ran the agent on a second
+engine built with LangGraph, which made the same model calls as the hand-written loop on
+every row of the agent evaluation. From the baseline
 to the current version (mean of three runs), on the 117 questions the baseline had:
 
 | | Baseline | Current (r10b to r22b) |
@@ -1561,6 +1563,54 @@ questions may not go to a cloud model: it runs, costs nothing per query and fits
 laptop GPU, at 9 points of accuracy, four times the hallucinations and about six times the
 latency. Before it could serve users, declining would need work, through a larger model or a
 check on the answer (Next, item 9).
+
+### r24: the agent loop rewritten in LangGraph
+
+The agent loop (`app/agent/loop.py`) was written by hand. r24 asks what a framework would
+change. `app/agent/graph.py` runs the same loop as a LangGraph state graph with two nodes:
+`model` checks the limits and makes one model call, with failover to the next provider, and
+`tools` runs the tool calls of that response. Either node ends the run by setting a result;
+otherwise they take turns. The graph keeps its own state for everything that decides a stop
+(steps, cost, rejected calls, the tool guard, failed tools, kept replies) and reuses only the
+loop's helpers for a single tool call, the cost of a call and the tool-call message.
+`AGENT_ENGINE=langgraph` chooses it; the default stays `loop`.
+
+The spec asked for more than the same results: the same model calls, with the same
+arguments, in the same order. 22 tests run each scenario on both engines with scripted
+model responses and a fake clock and compare the whole result, every step and every call
+sent. That also made the evaluation a strict check. Run on the cache r22b filled, every
+routing call is a cache hit only if the graph sends exactly what the loop sent; a call that
+differed would have gone to Groq and been counted. It was a measurement, with the rule
+fixed before the run: parity holds if no new call is made and every row matches r22b's,
+and if it does not, the difference is a bug to fix before the merge.
+
+| Part (runs 1 to 3) | Rows | Equal to r22b in every column |
+|---|---|---|
+| Routing | 108 | 108 |
+| Instructions in documents | 153 | 153 |
+| Instructions in tool results | 15 | 15 |
+| A tool that fails | 15 | 15 |
+| New model calls (not served from the cache) | | 0 |
+
+What the framework costs, from `eval/bench_engines.py`: 200 runs of each engine on a fake
+model that answers at once, so only the engine's own work is timed.
+
+| Engine | One model call, P50 / P95 | A tool call and a second model call, P50 / P95 |
+|---|---|---|
+| Hand-written loop | 0.07 ms / 0.12 ms | 0.08 ms / 0.13 ms |
+| LangGraph | 2.34 ms / 2.45 ms | 2.73 ms / 2.88 ms |
+
+Most of the difference is building and compiling the graph, which happens on every request
+because the tools and providers are arguments. Next to a routing call to Groq, a few hundred
+milliseconds, it is under 1%. Importing the graph engine, LangGraph included, took about
+0.95 s in a fresh process, once, on the first request that uses it; a hand check through
+`/chat` (a question and a ticket on each engine) showed it as a slower first route and
+otherwise the same traces.
+
+**Decision.** Both engines are kept and the hand-written loop stays the default, so
+production does not change and its image does not contain LangGraph. At this size, the
+framework adds nothing the loop lacked and costs about 2.5 ms a request. What it would add
+is what the loop does not have, such as pausing a run for a person and resuming it.
 
 ## Quick set in CI
 
