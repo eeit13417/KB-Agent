@@ -28,6 +28,26 @@ def cached_prompt_tokens(usage) -> int:
         return 0
 
 
+def ollama_client() -> OpenAI:
+    """The client for Ollama's OpenAI-compatible endpoint at settings.ollama_base_url; the same
+    object on every call while the settings are unchanged (docs/specs/ollama-local.md).
+
+    Configured with max_retries=0 and timeout=settings.ollama_timeout_s, so callers use it as
+    it is: call_with_retry does the retrying, and a local model may be slow."""
+    return _ollama(settings.ollama_base_url, settings.ollama_timeout_s)
+
+
+def local_mode() -> bool:
+    """True when LLM_PROVIDER is "ollama" (docs/specs/ollama-local.md)."""
+    return settings.llm_provider == "ollama"
+
+
 @lru_cache(maxsize=1)
 def _client(api_key: str) -> OpenAI:
     return OpenAI(api_key=api_key, base_url=GEMINI_BASE_URL)
+
+
+@lru_cache(maxsize=1)
+def _ollama(base_url: str, timeout_s: float) -> OpenAI:
+    # Ollama ignores the API key, but the SDK requires one.
+    return OpenAI(api_key="ollama", base_url=base_url, max_retries=0, timeout=timeout_s)

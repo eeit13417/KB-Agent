@@ -30,7 +30,9 @@ Run:
 
 With --provider gemini only the answer model changes (docs/specs/gemini-fallback.md): routing,
 rewrite, passages and the judge stay on Groq. --provider claude does the same with Claude
-(docs/specs/claude-comparison.md), for the evaluation only.
+(docs/specs/claude-comparison.md), for the evaluation only. With --provider ollama the whole
+app side (routing, rewrite, passages, answers) runs on the local Ollama model, and only the
+judge stays on Groq (docs/specs/ollama-local.md).
 """
 
 import argparse
@@ -55,7 +57,7 @@ from app.agent.router import Route, build_tools, route_message
 from app.agent.tools import AgentContext, Tool
 from app.config import settings
 from app.db import SessionLocal
-from app.llm import cached_prompt_tokens, gemini_client
+from app.llm import cached_prompt_tokens, gemini_client, local_mode, ollama_client
 from app.ingest.embedder import embed_query
 from app.rag.condense import standalone_question
 from app.rag.generator import NO_ANSWER, build_messages, get_client
@@ -191,7 +193,9 @@ class CachedPassages:
 
     def __call__(self, question: str) -> str | None:
         entered = time.perf_counter()
-        payload = {"model": settings.hyde_model, "prompt": HYDE_PROMPT, "question": question}
+        # The model that writes the passage: the local one in local mode (docs/specs/ollama-local.md).
+        model = settings.ollama_model if local_mode() else settings.hyde_model
+        payload = {"model": model, "prompt": HYDE_PROMPT, "question": question}
 
         def call() -> dict:
             started = time.perf_counter()
@@ -219,9 +223,12 @@ class CachedRewrites:
     standalone_question turns every error into "use the question as asked", StopRun
     included, so a stop is also kept in `stop` for the runner to raise. `seconds` is the
     rewrite call's own duration since the last reset, taken from the cache entry.
+
+    The real client comes from `get_client` (Groq's by default, or ollama_client).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, get_client=get_client) -> None:
+        self.get_client = get_client
         # standalone_question calls get_client().chat.completions.create(...)
         self.chat = SimpleNamespace(completions=self)
         self.reset()
@@ -235,7 +242,7 @@ class CachedRewrites:
 
         def call() -> dict:
             started = time.perf_counter()
-            response = get_client().chat.completions.create(**kwargs)
+            response = self.get_client().chat.completions.create(**kwargs)
             return {"text": response.choices[0].message.content, "seconds": time.perf_counter() - started}
 
         try:
@@ -273,6 +280,10 @@ class CachedRouting:
 
     def create(self, **kwargs):
         payload = {"model": kwargs["model"], "messages": kwargs["messages"], "tools": kwargs["tools"]}
+        # Only when sent, so entries cached before it existed keep their keys, and thinking on
+        # and off are cached apart (docs/specs/ollama-local.md).
+        if "reasoning_effort" in kwargs:
+            payload["reasoning_effort"] = kwargs["reasoning_effort"]
 
         def call() -> dict:
             started = time.perf_counter()
@@ -344,7 +355,7 @@ def handoff_verdict(row: dict) -> dict:
     return {"verdict": verdict, "reason": f"hand-off rule: {HANDOFF_RULE}"}
 
 
-PROVIDERS = ("groq", "gemini", "claude")
+PROVIDERS = ("groq", "gemini", "claude", "ollama")
 
 # Claude errors that waiting does not fix: the run stops, and what was answered stays cached.
 # BadRequestError covers a used-up credit balance (docs/specs/claude-comparison.md).
@@ -359,6 +370,8 @@ CLAUDE_STOP_ERRORS = (
 def answer_model(provider: str) -> str:
     if provider == "claude":
         return settings.claude_model
+    if provider == "ollama":
+        return settings.ollama_model
     return settings.gemini_model if provider == "gemini" else settings.groq_model
 
 
@@ -368,6 +381,8 @@ def answer_prices(provider: str) -> tuple[float, float]:
         return settings.gemini_input_per_million, settings.gemini_output_per_million
     if provider == "claude":
         return settings.claude_input_per_million, settings.claude_output_per_million
+    if provider == "ollama":
+        return 0.0, 0.0  # runs on this machine
     return INPUT_PER_MILLION, OUTPUT_PER_MILLION
 
 
@@ -380,6 +395,10 @@ def answer(question: str, chunks, run: int = 1, provider: str = "groq") -> dict:
     if provider == "claude":
         # No temperature (Claude's current models reject it); the effort is part of the key.
         payload = {"model": settings.claude_model, "messages": messages, "effort": settings.claude_effort}
+    elif provider == "ollama":
+        # Thinking off, as in stream_answer's local mode (docs/specs/ollama-local.md).
+        payload = {"model": settings.ollama_model, "messages": messages, "temperature": 0.2,
+                   "reasoning_effort": "none"}
     else:
         payload = {"model": answer_model(provider), "messages": messages, "temperature": 0.2}
 
@@ -393,7 +412,10 @@ def answer(question: str, chunks, run: int = 1, provider: str = "groq") -> dict:
 
     def call() -> dict:
         started = time.perf_counter()
-        client = gemini_client() if provider == "gemini" else get_client()
+        if provider == "ollama":
+            client = ollama_client()
+        else:
+            client = gemini_client() if provider == "gemini" else get_client()
         if client is None:
             raise RuntimeError("GEMINI_API_KEY is not set")
         response = client.chat.completions.create(**payload)
@@ -488,10 +510,34 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--pause", type=_non_negative_float, default=1,
                         help="seconds to wait after each real LLM call (default 1)")
     parser.add_argument("--provider", choices=PROVIDERS, default="groq",
-                        help="the answer model's provider (default groq); routing and the judge stay on Groq")
+                        help="the answer model's provider (default groq); routing and the judge stay on "
+                             "Groq, except with ollama, where only the judge does")
     parser.add_argument("--first-run", type=_positive_int, default=1,
                         help="number of the first run (default 1); a new number makes fresh calls")
     return parser.parse_args(argv)
+
+
+def local_side() -> tuple["CachedRewrites", "CachedRouting", list[Provider]]:
+    """--provider ollama: the whole app side runs on the local model, as with LLM_PROVIDER=ollama
+    (routing, rewrites, passages and answers); only the judge stays on Groq
+    (docs/specs/ollama-local.md). Switches the settings to local mode for the rest of the run."""
+    settings.llm_provider = "ollama"
+    rewrites = CachedRewrites(get_client=ollama_client)
+    app.rag.condense.ollama_client = lambda: rewrites
+    routing = CachedRouting(get_client=ollama_client)
+    providers = [
+        Provider(
+            routing, settings.ollama_model, 0.0, 0.0, cached_input_per_million=None,
+            reasoning_effort=None if settings.ollama_router_thinking else "none",
+        )
+    ]
+    return rewrites, routing, providers
+
+
+def ollama_note() -> str:
+    """The report's note for a local run (docs/specs/ollama-local.md)."""
+    thinking = "on" if settings.ollama_router_thinking else "off"
+    return f"local {settings.ollama_model}, routing thinking {thinking}"
 
 
 def main() -> None:
@@ -508,16 +554,19 @@ def main() -> None:
     embed_query("warm up")  # load the embedding model before timing anything
     passages = CachedPassages()
     app.rag.retriever.passage_or_none = passages
-    rewrites = CachedRewrites()
-    app.rag.condense.get_client = lambda: rewrites
-    routing = CachedRouting()
     tools = eval_tools()
-    providers = [
-        Provider(
-            routing, settings.groq_model, INPUT_PER_MILLION, OUTPUT_PER_MILLION,
-            cached_input_per_million=CACHED_INPUT_PER_MILLION,
-        )
-    ]
+    if args.provider == "ollama":
+        rewrites, routing, providers = local_side()
+    else:
+        rewrites = CachedRewrites()
+        app.rag.condense.get_client = lambda: rewrites
+        routing = CachedRouting()
+        providers = [
+            Provider(
+                routing, settings.groq_model, INPUT_PER_MILLION, OUTPUT_PER_MILLION,
+                cached_input_per_million=CACHED_INPUT_PER_MILLION,
+            )
+        ]
     # Groq's answers get the cached-input discount; Gemini's are priced in full.
     cached_price = CACHED_INPUT_PER_MILLION if args.provider == "groq" else None
     last_run = args.first_run + args.runs - 1
@@ -609,7 +658,9 @@ def main() -> None:
 def report(args, results: list[dict]) -> None:
     summary = summarize(results)
     notes = [f"{args.runs} runs"] if args.runs > 1 else []
-    if getattr(args, "provider", "groq") != "groq":
+    if getattr(args, "provider", "groq") == "ollama":
+        notes.append(ollama_note())
+    elif getattr(args, "provider", "groq") != "groq":
         notes.append(f"answers by {answer_model(args.provider)}")
     label = args.label + (" (quick)" if args.quick else "") + (f" ({'; '.join(notes)})" if notes else "")
     RESULTS.mkdir(exist_ok=True)

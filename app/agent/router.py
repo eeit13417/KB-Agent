@@ -3,6 +3,7 @@
 Spec: docs/specs/agent-chat.md
 """
 
+import dataclasses
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -15,7 +16,7 @@ from app.agent.actions import handoff_tool, ticket_tool
 from app.agent.loop import AgentResult, Limits, Provider, run_agent
 from app.agent.tools import AgentContext, Tool
 from app.config import settings
-from app.llm import gemini_client
+from app.llm import gemini_client, local_mode, ollama_client
 from app.rag.generator import get_client
 from app.retry import with_client_options
 
@@ -70,7 +71,22 @@ def build_tools(session_factory: Callable[[], Session]) -> list[Tool]:
 
 
 def default_providers() -> list[Provider]:
-    """Groq first; Gemini second when its key is set (docs/specs/gemini-fallback.md)."""
+    """Groq first; Gemini second when its key is set (docs/specs/gemini-fallback.md).
+
+    In local mode, the Ollama model alone: no Groq key needed and no cloud fallback
+    (docs/specs/ollama-local.md). Routing thinks unless OLLAMA_ROUTER_THINKING is false.
+    """
+    if local_mode():
+        return [
+            Provider(
+                ollama_client(),  # already has max_retries=0 and the Ollama timeout
+                settings.ollama_model,
+                0.0,
+                0.0,
+                cached_input_per_million=None,
+                reasoning_effort=None if settings.ollama_router_thinking else "none",
+            )
+        ]
     providers = [
         Provider(
             with_client_options(get_client()),
@@ -93,6 +109,14 @@ def default_providers() -> list[Provider]:
     return providers
 
 
+def router_limits() -> Limits:
+    """ROUTER_LIMITS, with timeout_s = settings.ollama_timeout_s in local mode
+    (docs/specs/ollama-local.md)."""
+    if local_mode():
+        return dataclasses.replace(ROUTER_LIMITS, timeout_s=settings.ollama_timeout_s)
+    return ROUTER_LIMITS
+
+
 # Stops that mean routing failed; before any tool succeeded, the question goes to RAG.
 # max_steps and invalid_calls: a failed tool is refused until a limit (docs/specs/agent-tool-failure.md).
 _FAILED_ROUTING = {"provider_error", "timeout", "max_cost", "max_steps", "invalid_calls"}
@@ -103,8 +127,10 @@ def route_message(
     tools: list[Tool],
     providers: list[Provider],
     context: AgentContext,
-    limits: Limits = ROUTER_LIMITS,
+    limits: Limits | None = None,
 ) -> Route:
+    if limits is None:
+        limits = router_limits()  # read at call time, so the mode in force applies
     messages = [
         {"role": "system", "content": ROUTER_PROMPT},
         {"role": "user", "content": query},

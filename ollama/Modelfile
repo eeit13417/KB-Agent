@@ -1,0 +1,8 @@
+# The local model for LLM_PROVIDER=ollama (docs/specs/ollama-local.md):
+#   ollama create kb-qwen3 -f ollama/Modelfile
+# Ollama's default context (4,096 tokens) cuts long prompts from the front without an error,
+# dropping the system prompt; answer prompts reach about 4,000 tokens. num_ctx sent through
+# the OpenAI-compatible endpoint is ignored, so it is set here. Temperature is not: each
+# request sends its own.
+FROM qwen3:8b
+PARAMETER num_ctx 8192

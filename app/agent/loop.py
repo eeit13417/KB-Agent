@@ -32,6 +32,8 @@ class Provider:
     output_per_million: float
     # Price of cached input tokens; None prices them at input_per_million (docs/specs/prompt-caching.md)
     cached_input_per_million: float | None = None
+    # Sent as reasoning_effort on every model call when not None (docs/specs/ollama-local.md)
+    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -124,6 +126,11 @@ def run_agent(
                 nonlocal retries
                 retries += 1
 
+            # Left out when None, so calls to Groq and Gemini are unchanged (docs/specs/ollama-local.md).
+            extra = {}
+            if provider.reasoning_effort is not None:
+                extra["reasoning_effort"] = provider.reasoning_effort
+
             try:
                 response = call_with_retry(
                     lambda: provider.client.chat.completions.create(
@@ -132,6 +139,7 @@ def run_agent(
                         tools=schemas,
                         tool_choice="auto",
                         temperature=0,
+                        **extra,
                     ),
                     on_retry=count_retry,
                 )

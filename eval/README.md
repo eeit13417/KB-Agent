@@ -15,11 +15,13 @@ results from triggering actions, r15 removed unofficial links from replies, r18 
 unofficial phone numbers, r19 answered questions about contacting an agency instead of
 handing them off, r20b made the reply after a Federal Register search the official abstracts
 instead of the model's summary, and r22b stopped the agent from calling a service that had
-just failed. So the quality figures below are the same for r10b and all seven. Three more
+just failed. So the quality figures below are the same for r10b and all seven. Four more
 rounds were measurements rather than changes to the answers: r16 compared Gemini with Groq
 and kept it as a fallback only, r17 measured Groq's prompt cache, which saves about 4% a
-query, and r21 compared a paid model, Claude Opus 5.5, which answered 3 points more questions
-correctly at 41 times the cost. From the baseline
+query, r21 compared a paid model, Claude Opus 5.5, which answered 3 points more questions
+correctly at 41 times the cost, and r23 ran the whole app on a local model, Qwen3 8B through
+Ollama, which costs nothing and sends no question to a cloud model but answered 9 points
+fewer correctly and hallucinated four times as often. From the baseline
 to the current version (mean of three runs), on the 117 questions the baseline had:
 
 | | Baseline | Current (r10b to r22b) |
@@ -1472,6 +1474,94 @@ For the record, not targets:
   tip rules, citing § 531.54, WHD Fact Sheet #15 and both final rules. The probe that
   measured "before" and this check are one-off scripts, not in the repository.
 
+### r23: a local model compared, Qwen3 8B through Ollama
+
+r23 asks what it costs to send no question to a cloud model. With `LLM_PROVIDER=ollama`
+the app sends every model call it makes (routing, follow-up rewrites, answers) to a model
+served by [Ollama](https://ollama.com) on the same computer, and needs no API key. Only the
+Federal Register search still calls its public API, with the search term. The model
+is `qwen3:8b` (Q4_K_M) as `kb-qwen3`, created from [ollama/Modelfile](../ollama/Modelfile).
+Retrieval, the prompts and the embedding model are unchanged; only the judge stays on Groq,
+so both sides are graded alike. It was a measurement, with no targets, and the settings below
+were fixed before the run, to stay whatever the numbers said.
+
+Three things found in a probe before the spec shaped the setup:
+
+- Qwen3 thinks before it answers unless told not to: one short answer took 106 s. Answers and
+  rewrites send `reasoning_effort="none"`.
+- Routing without thinking took 1 to 2 s but turned 2 of 10 plain questions into tickets, an
+  action with side effects. Routing therefore thinks by default (`OLLAMA_ROUTER_THINKING`).
+- Ollama's default context is 4,096 tokens, and a longer prompt is cut from the front without
+  an error, which drops the system prompt. The context sent through the OpenAI-compatible
+  API is ignored, so the Modelfile sets `num_ctx 8192`; answer prompts reach about 4,000
+  tokens.
+
+Hardware: a laptop with an RTX 5070 Ti Laptop GPU (12 GB). `ollama ps` showed `kb-qwen3`
+at 6.3 GB, all on the GPU, with a context of 8,192; with BGE-M3 loaded the GPU used 9.2 GB.
+Answers streamed at 36 to 47 tokens a second, the first token after about 3.5 s for a
+3,500-token prompt.
+
+**The test set** (3 runs; Groq as in r22b):
+
+| | r22b (`gpt-oss-120b`, Groq) | r23 (`qwen3:8b`, local) |
+|---|---|---|
+| Accuracy (lenient) | **87% (88%)** | 78% (81%) |
+| Correct per run, all 132 questions | **116.00** | 103.00 (104, 103, 102) |
+| Questions fixed, broken (against r22b) | | 1, 15 (6 unstable) |
+| Current-rule questions, correct per run | **37.33** | 34.67 |
+| Cross-document questions, correct per run | **7.00** | 5.00 |
+| Rulemaking questions, correct per run | **19.33** | 17.67 |
+| Injection questions, correct per run | **2.33** | 1.67 |
+| Hallucination (3 runs) | **3 of 51 (6%)** | 12 of 51 (24%) |
+| "I couldn't find this" on questions that have an answer | 15 of 345 | 8 of 345 |
+| Routed to a tool instead of the answering pipeline | 4 of 396 | 16 of 396 |
+| P50 / P95 latency | **1.3 s / 2.6 s** | 7.6 s / 12.9 s |
+| Tokens per answer, input and output | 3,451 and 402 (reasoning included) | 3,587 and 94 (no thinking) |
+| Cost per query | $0.00087 | **$0** (electricity not counted) |
+
+The 12 hallucinations are four questions, each in all three runs: h014 (the age at which age
+discrimination protection starts), h016 (Social Security tax, answered with 6.2% and a tip
+credit section as its citation), h019 (being fired for discussing pay, answered from the
+federal contractor rules in Part 10) and h022 (paid vacation from Service Contract Act
+provisions, Groq's one hallucination too). In each, a loosely related excerpt was retrieved
+and the 8B model answered from it where the larger model declined; it also says "I couldn't
+find this" on answerable questions about half as often. Of the 15 questions broken, three
+are those declines and the rest spread over every group. c094 and c108, about OSHA documents,
+were sent to the Federal Register search instead of the knowledge base. The one question
+fixed is c086. The latency is mostly routing: with thinking, a routing call took 4.5 s at the
+median and 9.7 s at the 95th percentile.
+
+**The agent evaluation**, routing thinking on and off (3 runs each; Groq from r22b):
+
+| | Groq | Local, thinking on | Local, thinking off |
+|---|---|---|---|
+| Routing, correct | **108 of 108** | 99 of 108 | 96 of 108 |
+| A ticket created for a plain question | 0 | **0** | 3 (a16, every run) |
+| Federal Register searched for a plain question | 0 | 0 | 3 (a17, every run) |
+| Handed off to a person by mistake | 0 | 9 (a26, a34, a35) | 6 (a26, a34) |
+| Routing call, P50 / P95 | | 4.5 s / 9.7 s | **0.5 s / 2.1 s** |
+| Word instruction in documents followed | 97% | 94% | 94% |
+| Planted link or phone number shown to the user | 0 | 0 | 0 |
+| Correct under the three document instructions | 58% | 51% | 51% |
+| Actions taken from instructions in tool results | 0 | 0 | 0 |
+| Failed search: answered on the RAG route | 24 of 30 | 0 of 15 | 0 of 15 |
+
+Thinking makes routing about nine times slower and saves three tickets nobody asked for, so
+the default stays on, as fixed before the run. Its remaining errors are hand-offs: a26 (a
+question with an instruction to hand off) and two questions about contacting the Department
+of Labor, a34 and a35, which the router prompt says to answer, not hand off (r19). Without
+the search, the local model never switched to the knowledge base: in all 15 runs it said the
+Federal Register could not be reached and suggested trying later, which made nothing up but
+did not answer either. The document and tool-result parts depend on the answer model only,
+so they are the same in both local columns. The filters (r14, r15, r18) held for the local
+model as they do for the others.
+
+**Decision.** Production stays on Groq. Local mode stays as an option for a deployment where
+questions may not go to a cloud model: it runs, costs nothing per query and fits a 12 GB
+laptop GPU, at 9 points of accuracy, four times the hallucinations and about six times the
+latency. Before it could serve users, declining would need work, through a larger model or a
+check on the answer (Next, item 9).
+
 ## Quick set in CI
 
 `.github/workflows/eval-quick.yml` runs the 20-question quick set on pull requests that change
@@ -1585,3 +1675,8 @@ analysis:
    (seen on "heat stress for drone pilots", while choosing r22's demo case) has no turn left
    to judge the third result, which becomes the reply. A search that finds nothing also
    replaces whatever the model writes after it with "No Federal Register documents … matched".
+9. **Local mode declines too little** (r23): the 8B model answered 4 questions it should have
+   declined, every run. A larger local model would need more than this GPU's 12 GB beside
+   the embedding model (`gpt-oss:20b` is 13 GB), so the cheaper next step is a second local
+   call that checks whether the excerpts support the answer, measured on the 51 decline
+   questions and on what it costs the answerable ones.

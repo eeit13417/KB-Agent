@@ -6,7 +6,8 @@ Spec: docs/specs/current-rule-retrieval.md
 import logging
 
 from app.config import settings
-from app.rag.generator import get_client  # noqa: F401  (imported by name so tests can patch it)
+from app.llm import local_mode, ollama_client  # ollama_client by name, so tests can patch it
+from app.rag.generator import get_client  # by name, so tests can patch it
 
 logger = logging.getLogger(__name__)
 
@@ -20,8 +21,9 @@ def hypothetical_passage(question: str) -> str:
 
     Errors from the client are raised unchanged.
     """
-    response = get_client().chat.completions.create(
-        model=settings.hyde_model,
+    client, model = _client_and_model()
+    response = client.chat.completions.create(
+        model=model,
         messages=[{"role": "user", "content": HYDE_PROMPT.format(question=question)}],
         temperature=0,
         max_completion_tokens=250,
@@ -40,3 +42,10 @@ def passage_or_none(question: str) -> str | None:
         logger.warning("hypothetical passage failed; searching with the question only", exc_info=True)
         return None
     return passage or None
+
+
+def _client_and_model():
+    """The local model in local mode (docs/specs/ollama-local.md), Groq's otherwise."""
+    if local_mode():
+        return ollama_client(), settings.ollama_model
+    return get_client(), settings.hyde_model
