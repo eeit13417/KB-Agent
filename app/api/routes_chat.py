@@ -7,8 +7,9 @@ from datetime import datetime, timezone
 
 import groq
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
 from sqlalchemy.orm import Session
-from app.models import User
+from app.models import Handoff, HandoffWait, User
 from app.api.deps import get_db, get_current_user
 from app.api.streaming import ClosingStreamingResponse
 from app.config import settings
@@ -109,7 +110,12 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
         query,
         build_tools(SessionLocal),
         default_providers(),
-        AgentContext(user_id=user_id, last_user_message=question),
+        AgentContext(
+            user_id=user_id,
+            last_user_message=question,
+            # docs/specs/handoff-interrupt.md: only the graph engine can pause for a person.
+            thread_id=uuid.uuid4().hex if settings.agent_engine == "langgraph" else None,
+        ),
     )
     route_ms = _ms(time.perf_counter() - route_started)
     routing_cost = route.result.cost_usd
@@ -253,6 +259,22 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Request-ID": request_id},
     )
+
+
+@router.get("/handoffs/replies")
+def handoff_replies(session: Session = Depends(get_db), user: User = Depends(get_current_user)) -> list[dict]:
+    """The signed-in user's replied hand-offs, newest reply first
+    (docs/specs/handoff-interrupt.md)."""
+    rows = session.execute(
+        select(HandoffWait)
+        .join(Handoff, HandoffWait.handoff_id == Handoff.id)
+        .where(Handoff.user_id == user.id, HandoffWait.reply.is_not(None))
+        .order_by(HandoffWait.replied_at.desc(), HandoffWait.handoff_id.desc())
+    ).scalars()
+    return [
+        {"handoff_id": wait.handoff_id, "reply": wait.reply, "replied_at": wait.replied_at.isoformat()}
+        for wait in rows
+    ]
 
 
 def _agent_response(

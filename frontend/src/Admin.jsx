@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AuthError, closeItem, listOpen } from "./api";
+import { AuthError, closeItem, listOpen, listWaitingHandoffs, replyToHandoff } from "./api";
 
 function formatTime(iso) {
   return new Date(iso).toLocaleString();
@@ -29,6 +29,9 @@ const TABLES = [
 export default function Admin({ token, onBack, onLogout }) {
   const [items, setItems] = useState({ handoffs: null, tickets: null });
   const [error, setError] = useState("");
+  // Ids of hand-offs paused until a person replies, and the reply being written for each.
+  const [waiting, setWaiting] = useState(new Set());
+  const [drafts, setDrafts] = useState({});
 
   // A 401 on any admin call logs the user out, as the chat does.
   function handleError(err) {
@@ -42,12 +45,37 @@ export default function Admin({ token, onBack, onLogout }) {
         .then((list) => setItems((prev) => ({ ...prev, [kind]: list })))
         .catch(handleError);
     }
+    listWaitingHandoffs(token)
+      .then((list) => setWaiting(new Set(list.map((item) => item.id))))
+      .catch(handleError);
   }, [token]);
 
   async function close(kind, id) {
     try {
       await closeItem(token, kind, id);
       setItems((prev) => ({ ...prev, [kind]: prev[kind].filter((item) => item.id !== id) }));
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  // The reply resumes the paused run and closes the hand-off, so it leaves the pending list.
+  async function reply(id) {
+    const text = (drafts[id] ?? "").trim();
+    if (!text) return;
+    try {
+      await replyToHandoff(token, id, text);
+      setItems((prev) => ({ ...prev, handoffs: prev.handoffs.filter((item) => item.id !== id) }));
+      setWaiting((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      setDrafts((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
     } catch (err) {
       handleError(err);
     }
@@ -88,7 +116,25 @@ export default function Admin({ token, onBack, onLogout }) {
                       <td>{item.user_email}</td>
                       {columns.map(([label, value]) => <td key={label}>{value(item)}</td>)}
                       <td>
-                        <button className="secondary" onClick={() => close(kind, item.id)}>Close</button>
+                        <div className="row-actions">
+                          {kind === "handoffs" && waiting.has(item.id) && (
+                            <div className="reply-box">
+                              <textarea
+                                rows={3}
+                                maxLength={2000}
+                                placeholder="Reply in the user's chat…"
+                                value={drafts[item.id] ?? ""}
+                                onChange={(event) =>
+                                  setDrafts((prev) => ({ ...prev, [item.id]: event.target.value }))
+                                }
+                              />
+                              <button onClick={() => reply(item.id)} disabled={!(drafts[item.id] ?? "").trim()}>
+                                Reply
+                              </button>
+                            </div>
+                          )}
+                          <button className="secondary" onClick={() => close(kind, item.id)}>Close</button>
+                        </div>
                       </td>
                     </tr>
                   ))}

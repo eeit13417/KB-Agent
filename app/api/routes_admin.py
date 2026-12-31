@@ -1,16 +1,22 @@
 """The signed-in user's profile, and the admin's lists of hand-offs and tickets.
 
-Spec: docs/specs/agent-actions.md
+Spec: docs/specs/agent-actions.md; replies to paused hand-offs: docs/specs/handoff-interrupt.md
 """
 
-from typing import Literal
+from datetime import datetime, timezone
+from typing import Annotated, Literal
 
+import pydantic
 from fastapi import APIRouter, Depends, HTTPException, status as http_status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.agent.router import build_tools, default_providers
+from app.agent.tools import AgentContext
 from app.api.deps import get_admin_user, get_current_user, get_db, is_admin
-from app.models import CLOSED, Handoff, Ticket, User
+from app.config import settings
+from app.db import SessionLocal
+from app.models import CLOSED, OPEN, Handoff, HandoffWait, Ticket, User
 
 router = APIRouter()
 
@@ -81,6 +87,82 @@ def close_handoff(
     handoff_id: int, session: Session = Depends(get_db), admin: User = Depends(get_admin_user)
 ) -> dict:
     return handoff_item(*close_row(session, Handoff, handoff_id))
+
+
+REPLY_MAX_CHARS = 2000
+
+
+class HandoffReply(pydantic.BaseModel):
+    """A person's reply to a paused hand-off (docs/specs/handoff-interrupt.md)."""
+
+    text: Annotated[
+        str, pydantic.StringConstraints(strip_whitespace=True, min_length=1, max_length=REPLY_MAX_CHARS)
+    ]
+
+
+@router.get("/admin/handoffs/waiting")
+def list_waiting_handoffs(
+    session: Session = Depends(get_db), admin: User = Depends(get_admin_user)
+) -> list[dict]:
+    """Open hand-offs paused for a reply, newest first (docs/specs/handoff-interrupt.md)."""
+    query = (
+        select(Handoff, User.email)
+        .join(User, Handoff.user_id == User.id)
+        .join(HandoffWait, HandoffWait.handoff_id == Handoff.id)
+        .where(Handoff.status == OPEN, HandoffWait.reply.is_(None))
+        .order_by(Handoff.created_at.desc(), Handoff.id.desc())
+        .limit(LIST_LIMIT)
+    )
+    return [handoff_item(row, email) for row, email in session.execute(query).all()]
+
+
+def _conflict(detail: str) -> HTTPException:
+    return HTTPException(http_status.HTTP_409_CONFLICT, detail)
+
+
+@router.post("/admin/handoffs/{handoff_id}/reply")
+def reply_to_handoff(
+    handoff_id: int,
+    body: HandoffReply,
+    session: Session = Depends(get_db),
+    admin: User = Depends(get_admin_user),
+) -> dict:
+    """Resume the paused run with the reply and close the hand-off
+    (docs/specs/handoff-interrupt.md)."""
+    handoff = session.get(Handoff, handoff_id)
+    if handoff is None:
+        raise HTTPException(http_status.HTTP_404_NOT_FOUND, "Not found")
+    if settings.agent_engine != "langgraph":
+        raise _conflict("Replies need AGENT_ENGINE=langgraph; this hand-off is answered by email.")
+    wait = session.get(HandoffWait, handoff_id)
+    if wait is None:
+        raise _conflict("This hand-off is not waiting for a reply in the chat.")
+    if wait.reply is not None:
+        raise _conflict("This hand-off already has a reply.")
+    if handoff.status == CLOSED:
+        raise _conflict("This hand-off is closed.")
+
+    # Imported here: the graph engine needs langgraph, a dev dependency, and only this
+    # engine can pause a run.
+    from app.agent import graph
+
+    try:
+        graph.resume(
+            wait.thread_id,
+            body.text,
+            build_tools(SessionLocal),
+            default_providers(),
+            AgentContext(user_id=handoff.user_id),
+        )
+    except LookupError:
+        raise _conflict("No paused run was found for this hand-off.")
+
+    wait.reply = body.text
+    wait.replied_at = datetime.now(timezone.utc)
+    handoff.status = CLOSED
+    session.commit()
+    user_email = session.scalar(select(User.email).where(User.id == handoff.user_id))
+    return handoff_item(handoff, user_email)
 
 
 @router.get("/admin/tickets")

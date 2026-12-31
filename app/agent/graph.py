@@ -11,11 +11,14 @@ give equal results (docs/specs/langgraph-engine.md).
 Spec: docs/specs/langgraph-engine.md
 """
 
+import threading
 import time
 from collections.abc import Callable
-from typing import Any, TypedDict
+from types import SimpleNamespace
+from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
 
 from app.agent.loop import (
     STOPPED_ANSWER,
@@ -28,8 +31,66 @@ from app.agent.loop import (
     _tool_call_dict,
 )
 from app.agent.tools import AgentContext, Tool
+from app.config import settings
 from app.llm import cached_prompt_tokens
 from app.retry import call_with_retry
+
+
+# docs/specs/handoff-interrupt.md: a run paused for a person, and one a person resumed
+AWAITING_PERSON = "awaiting_person"
+PERSON_REPLIED = "person_replied"
+
+
+_checkpointer = None
+_checkpointer_lock = threading.Lock()
+
+
+def get_checkpointer():
+    """The Postgres saver for runs with a thread id, set up on first use; the same object
+    on every call (docs/specs/handoff-interrupt.md)."""
+    global _checkpointer
+    with _checkpointer_lock:
+        if _checkpointer is None:
+            # Imported here: only runs with a thread id need Postgres checkpoints.
+            from langgraph.checkpoint.postgres import PostgresSaver
+            from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+            from psycopg.rows import dict_row
+            from psycopg_pool import ConnectionPool
+
+            # SQLAlchemy's "postgresql+psycopg://" is not a libpq URL.
+            url = settings.database_url.replace("+psycopg", "", 1)
+            pool = ConnectionPool(
+                url,
+                kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+                open=True,
+            )
+            # The state holds these dataclasses; LangGraph reads back only types it is told of.
+            serde = JsonPlusSerializer(
+                allowed_msgpack_modules=[("app.agent.loop", "Step"), ("app.agent.loop", "AgentResult")]
+            )
+            saver = PostgresSaver(pool, serde=serde)
+            saver.setup()
+            _checkpointer = saver
+        return _checkpointer
+
+
+def resume(
+    thread_id: str,
+    reply: str,
+    tools: list[Tool],
+    providers: list[Provider],
+    context: AgentContext,
+) -> AgentResult:
+    """Continue the run paused on `thread_id` with a person's reply; LookupError when no run
+    is paused there (docs/specs/handoff-interrupt.md)."""
+    graph = build_graph(tools, providers, context, checkpointer=get_checkpointer())
+    config = {"configurable": {"thread_id": thread_id}}
+    # A paused run waits before "person"; an unknown thread, or one already resumed, has
+    # nothing next.
+    if "person" not in graph.get_state(config).next:
+        raise LookupError(f"No run is paused for a reply on thread {thread_id!r}.")
+    final = graph.invoke(Command(resume=reply), config=config)
+    return final["result"]
 
 
 class _State(TypedDict):
@@ -47,8 +108,17 @@ class _State(TypedDict):
     failed: frozenset[str]
     # docs/specs/agent-tool-failure-2.md: the latest ok result of a side_effects tool.
     action_result: str | None
-    pending: list[Any]  # the tool calls of the last model response, for "tools"
+    pending: list[dict]  # the last model response's tool calls, as _tool_call_dict gives them
     result: AgentResult | None  # set when the run ends
+
+
+def _call_from_dict(entry: dict) -> SimpleNamespace:
+    """A tool call from its dict form, with the attributes _run_tool_call reads."""
+    function = entry["function"]
+    return SimpleNamespace(
+        id=entry["id"],
+        function=SimpleNamespace(name=function["name"], arguments=function["arguments"]),
+    )
 
 
 def _stopped(state: _State, reason: str) -> AgentResult:
@@ -70,6 +140,7 @@ def build_graph(
     context: AgentContext,
     limits: Limits = Limits(),
     clock: Callable[[], float] = time.monotonic,
+    checkpointer=None,
 ):
     """A compiled LangGraph graph with nodes "model" and "tools"."""
     schemas = [t.schema() for t in tools]
@@ -155,14 +226,13 @@ def build_graph(
             )
             return update
 
+        call_dicts = [_tool_call_dict(call) for call in tool_calls]
         update["conversation"] = conversation + [
-            {
-                "role": "assistant",
-                "content": message.content or "",
-                "tool_calls": [_tool_call_dict(call) for call in tool_calls],
-            }
+            {"role": "assistant", "content": message.content or "", "tool_calls": call_dicts}
         ]
-        update["pending"] = list(tool_calls)
+        # Plain dicts, so that a checkpointer can save the state
+        # (docs/specs/handoff-interrupt.md).
+        update["pending"] = call_dicts
         return update
 
     def tools_node(state: _State) -> dict:
@@ -187,7 +257,7 @@ def build_graph(
                 "result": result,
             }
 
-        for call in state["pending"]:
+        for call in map(_call_from_dict, state["pending"]):
             began = clock()
             outcome = _run_tool_call(call, tools_by_name, context, read_external, failed)
             if outcome.failed:
@@ -221,6 +291,22 @@ def build_graph(
                         cost_usd=state["cost"],
                     )
                 )
+            # docs/specs/handoff-interrupt.md: with a thread id, the run pauses right after an
+            # awaits_reply tool returns ok; later calls in the same response are not run.
+            if (
+                context.thread_id is not None
+                and tool is not None
+                and tool.awaits_reply
+                and outcome.outcome == "ok"
+            ):
+                return update(
+                    AgentResult(
+                        answer=outcome.content,
+                        stop_reason=AWAITING_PERSON,
+                        steps=steps,
+                        cost_usd=state["cost"],
+                    )
+                )
             if outcome.rejected:
                 rejected += 1
                 if rejected > limits.max_invalid_calls:
@@ -228,16 +314,41 @@ def build_graph(
                     return update(_stopped({**state, **current}, "invalid_calls"))
         return update()
 
+    def person_node(state: _State) -> dict:
+        # docs/specs/handoff-interrupt.md: the run waits here, saved by the checkpointer, until
+        # resume() passes the person's reply. No model call, no tool.
+        paused = state["result"]
+        reply = interrupt(paused.answer)
+        return {
+            "result": AgentResult(
+                answer=reply,
+                stop_reason=PERSON_REPLIED,
+                steps=list(paused.steps)
+                + [Step(kind="person", name="support_team", outcome="ok", seconds=0.0)],
+                cost_usd=paused.cost_usd,
+            )
+        }
+
     def after(state: _State) -> str:
         return "done" if state["result"] is not None else "next"
+
+    def after_tools(state: _State) -> str:
+        result = state["result"]
+        if result is not None and result.stop_reason == AWAITING_PERSON:
+            return "wait"
+        return after(state)
 
     builder = StateGraph(_State)
     builder.add_node("model", model_node)
     builder.add_node("tools", tools_node)
+    builder.add_node("person", person_node)
     builder.add_edge(START, "model")
     builder.add_conditional_edges("model", after, {"done": END, "next": "tools"})
-    builder.add_conditional_edges("tools", after, {"done": END, "next": "model"})
-    return builder.compile()
+    builder.add_conditional_edges(
+        "tools", after_tools, {"done": END, "next": "model", "wait": "person"}
+    )
+    builder.add_edge("person", END)
+    return builder.compile(checkpointer=checkpointer)
 
 
 def run_agent(
@@ -249,7 +360,10 @@ def run_agent(
     clock: Callable[[], float] = time.monotonic,
 ) -> AgentResult:
     """Same signature, types and behavior as app.agent.loop.run_agent."""
-    graph = build_graph(tools, providers, context, limits, clock)
+    # docs/specs/handoff-interrupt.md: only a run with a thread id is checkpointed, so only it
+    # can pause.
+    checkpointer = get_checkpointer() if context.thread_id is not None else None
+    graph = build_graph(tools, providers, context, limits, clock, checkpointer)
     start = clock()
     initial: _State = {
         "start": start,
@@ -268,5 +382,9 @@ def run_agent(
     # Each turn is two graph steps ("model", then "tools"), plus the "model" step that stops on
     # max_steps: the recursion limit is set so that only `limits` ever stop a run.
     recursion_limit = 2 * max(limits.max_steps, 0) + 10
-    final = graph.invoke(initial, config={"recursion_limit": recursion_limit})
+    config: dict = {"recursion_limit": recursion_limit}
+    if context.thread_id is not None:
+        config["configurable"] = {"thread_id": context.thread_id}
+    final = graph.invoke(initial, config=config)
+    # A paused run stops before "person", with the awaiting_person result already in state.
     return final["result"]

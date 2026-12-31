@@ -92,6 +92,17 @@ class Ticket(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class HandoffWait(Base):
+    """A hand-off whose agent run is paused until a person replies (docs/specs/handoff-interrupt.md)."""
+
+    __tablename__ = "handoff_waits"
+
+    handoff_id: Mapped[int] = mapped_column(ForeignKey("handoffs.id", ondelete="CASCADE"), primary_key=True)
+    thread_id: Mapped[str] = mapped_column(String(64), unique=True)
+    reply: Mapped[str | None] = mapped_column(Text, nullable=True)
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class Handoff(Base):
     """A conversation passed to a person by the agent's handoff_to_human tool."""
 
