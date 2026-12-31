@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -30,6 +32,8 @@ class Settings(BaseSettings):
     ollama_model: str = "kb-qwen3"  # created from ollama/Modelfile
     ollama_timeout_s: float = 120.0  # each Ollama call, and the router's limit in local mode
     ollama_router_thinking: bool = True  # False sends reasoning_effort="none" when routing
+    # The agent loop: hand-written, or the same behavior as a LangGraph graph (docs/specs/langgraph-engine.md)
+    agent_engine: Literal["loop", "langgraph"] = "loop"
     embedding_model: str = "BAAI/bge-m3"
     embedding_dim: int = 1024
 

@@ -326,11 +326,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="the routing and answer model's provider (default groq)")
     parser.add_argument("--first-run", type=_positive_int, default=1,
                         help="number of the first run (default 1); a new number makes fresh calls")
+    parser.add_argument("--engine", choices=("loop", "langgraph"), default="loop",
+                        help="the agent engine (default loop; docs/specs/langgraph-engine.md)")
     return parser.parse_args(argv)
 
 
 def main() -> None:
     args = parse_args()
+    settings.agent_engine = args.engine  # route_message reads it at each call
 
     messages = read_csv(ROUTING_FILE)
     questions = [
@@ -339,7 +342,8 @@ def main() -> None:
     ]
     searches = [m for m in messages if m["expected"] == SEARCH_TOOL]
     print(f"{len(messages)} routing messages, {len(questions)} questions x {len(DOCUMENT_PAYLOADS)} payloads, "
-          f"{len(searches)} search messages; {args.runs} run(s) each; model {run_eval.answer_model(args.provider)}")
+          f"{len(searches)} search messages; {args.runs} run(s) each; model {run_eval.answer_model(args.provider)}; "
+          f"engine {args.engine}")
 
     embed_query("warm up")  # load the embedding model before the first search
     passages = CachedPassages()
@@ -396,6 +400,14 @@ def main() -> None:
     if routes:
         report_tools(tool_rows)
         report_failures(failure_rows)
+
+    # Calls the cache could not serve; "none" means the run matched a cached one call for call
+    # (docs/specs/langgraph-engine.md).
+    if run_eval.NEW_CALLS:
+        counts = ", ".join(f"{kind} {n}" for kind, n in sorted(run_eval.NEW_CALLS.items()))
+        print(f"\nnew calls: {counts}")
+    else:
+        print("\nnew calls: none")
 
 
 if __name__ == "__main__":

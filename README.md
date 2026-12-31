@@ -15,10 +15,12 @@ conversation to a person.
 - A hand-reviewed test set, three runs per change and targets fixed
   before each run. Accuracy rose from 66% to 87% over twenty-one measured rounds. Seven were
   rejected, and the rejected rounds are documented as fully as the accepted ones.
-- **A hand-written agent loop**, with no framework. It routes each message to the
-  answering pipeline or to one of three tools. It enforces limits on steps, cost and time,
-  sends invalid tool calls back to the model to correct, and refuses a tool that already
-  failed in the request, so the model takes another path.
+- **A hand-written agent loop**, and the same loop in LangGraph. It routes each message to
+  the answering pipeline or to one of three tools. It enforces limits on steps, cost and
+  time, sends invalid tool calls back to the model to correct, and refuses a tool that
+  already failed in the request, so the model takes another path. Rewritten as a LangGraph
+  graph (`AGENT_ENGINE=langgraph`), it made the same model calls on all 291 rows of the agent
+  evaluation, for about 2.5 ms more a request (r24). Production runs the hand-written one.
 - **Safety fixed in code, and measured.** Instructions hidden in documents and tool results
   were tested first. Then three code rules were added: no action after reading external
   content, no unofficial links in replies and no unofficial phone numbers. A fourth stops the
@@ -97,9 +99,14 @@ flowchart LR
   goes to a cloud model; only a Federal Register search still calls that public API with
   its search term. Routing lets the model think; answers and rewrites do not. Each call
   may take up to 120 s, and the cost is recorded as $0. Production runs on Groq.
+- **Two agent engines.** `AGENT_ENGINE=loop`, the default, runs the hand-written loop in
+  `app/agent/loop.py`. `AGENT_ENGINE=langgraph` runs `app/agent/graph.py`, a LangGraph graph
+  of two nodes, `model` and `tools`, with the same limits, failover and stop rules, written
+  to send exactly the same model calls. LangGraph is a development dependency and is
+  imported only when chosen, so the production image does not contain it.
 - **Stack:** Python 3.12 with uv, FastAPI, PostgreSQL with pgvector, BGE-M3 embeddings
-  (local), Groq, Gemini (through the `openai` client), Ollama for local mode, and a React +
-  Vite frontend served by the same app.
+  (local), Groq, Gemini (through the `openai` client), Ollama for local mode, LangGraph for
+  the second agent engine, and a React + Vite frontend served by the same app.
 - **Limits:** each user may send 5 questions a minute and 50 a day, and spend $0.10 a day;
   the whole site spends at most $0.50 a day. They are checked before any search or model
   call, and a question counts at a reserved $0.002 until its real cost is known. A question
@@ -211,6 +218,13 @@ The local model answered four questions it should have declined, the same four i
 run. Routing without thinking was nine times faster but opened a ticket for a plain
 question in every run, so routing thinks. Local mode is kept for deployments where questions
 may not go to a cloud model; production stays on Groq.
+
+- **r24** ran the agent evaluation on the LangGraph engine, from the cache r22b filled. A
+  model call that differed in any way would have missed the cache and gone to Groq; none
+  did, and all 291 rows (routing, documents, tool results, a failing tool) matched r22b's in
+  every column. On a fake model that answers at once, the framework added about 2.3 ms to a
+  request (P50; 0.07 ms for the hand-written loop), and importing it took about 1 s, once.
+  Both engines are kept; the hand-written one stays the default.
 
 ## Safety: measured, then fixed in code
 
@@ -354,6 +368,11 @@ from the front without an error, and the context cannot be set through its OpenA
 API. `OLLAMA_ROUTER_THINKING=false` makes routing faster but less careful (see r23). The
 evaluation runs the same way with `--provider ollama`; its judge stays on Groq.
 
+To run the agent on the LangGraph engine, set `AGENT_ENGINE=langgraph` (`uv sync` installs
+LangGraph as a development dependency). `uv run python -m eval.run_agent_eval --label mine
+--engine langgraph` evaluates it, and `uv run python -m eval.bench_engines` times both
+engines on a fake model.
+
 To reproduce the recorded demos locally (the agent switching tools, a failing Federal
 Register, a planted instruction stopped by the link filter), follow
 [docs/demo.md](docs/demo.md).
@@ -457,7 +476,7 @@ The project followed a written plan. Four of its requirements were changed on pu
 |---|---|
 | `app/ingest/` | One parser per source (eCFR, Federal Register, govinfo, PDFs), chunking and embedding |
 | `app/rag/` | Retrieval, ranking, follow-up rewriting, answer generation, link and phone filters |
-| `app/agent/` | Agent loop, router, tools (Federal Register, tickets, hand-offs) |
+| `app/agent/` | Agent loop (hand-written, and as a LangGraph graph), router, tools (Federal Register, tickets, hand-offs) |
 | `app/mcp_server.py` | The MCP server and its three tools |
 | `app/api/` | FastAPI routes: auth, chat (server-sent events), admin |
 | `eval/` | Test set, evaluation runners, judge calibration, results of every round |
