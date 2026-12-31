@@ -26,6 +26,9 @@ conversation to a person.
   measured, and so is what it does not stop.
 - **Two providers.** If Groq still fails after short retries, Gemini takes over, on the
   live site too. The two models were compared on the same test set.
+- **A local mode.** With `LLM_PROVIDER=ollama`, every model call goes to Qwen3 8B on the same
+  machine through Ollama, with no API key and no question sent to a cloud model. Measured on
+  the same test set against Groq, it is free, but 9 points less accurate (r23).
 - **An MCP server.** Claude Code, Claude Desktop or any other MCP client can search the
   knowledge base and ask it questions through three read-only tools.
 - **A trace for every request**: latency by stage, tokens, cost, model, prompt version,
@@ -89,9 +92,14 @@ flowchart LR
   hand-off succeeded, the reply is that action's confirmation.
 - **The tool guard.** Once a request has read external content (a Federal Register
   result), the loop refuses any tool with side effects for the rest of that request.
+- **Local mode.** `LLM_PROVIDER=ollama` sends routing, follow-up rewrites and answers to a
+  local Ollama model instead (`kb-qwen3`, Qwen3 8B), with no cloud fallback, so no question
+  goes to a cloud model; only a Federal Register search still calls that public API with
+  its search term. Routing lets the model think; answers and rewrites do not. Each call
+  may take up to 120 s, and the cost is recorded as $0. Production runs on Groq.
 - **Stack:** Python 3.12 with uv, FastAPI, PostgreSQL with pgvector, BGE-M3 embeddings
-  (local), Groq, Gemini (through the `openai` client), and a React + Vite frontend served by
-  the same app.
+  (local), Groq, Gemini (through the `openai` client), Ollama for local mode, and a React +
+  Vite frontend served by the same app.
 - **Limits:** each user may send 5 questions a minute and 50 a day, and spend $0.10 a day;
   the whole site spends at most $0.50 a day. They are checked before any search or model
   call, and a question counts at a reserved $0.002 until its real cost is known. A question
@@ -191,6 +199,18 @@ not adopted.
   finish this request". r22b added the hand-off's confirmation as the reply, and met every
   target on 30 runs, half of them new. Asked about new tip pooling rules with the search
   down, the agent now answers from the regulations, with citations, in 10 of 10 runs.
+- **r23** ran the whole app on a local model, Qwen3 8B through Ollama on a laptop GPU, with
+  only the judge left on Groq:
+
+| Model calls by | Accuracy | Hallucination | Routing | P50 latency | Cost per query |
+|---|---|---|---|---|---|
+| `openai/gpt-oss-120b` (Groq) | **87%** | **6%** | **108 of 108** | **1.3 s** | $0.00087 |
+| `qwen3:8b` (local, 12 GB GPU) | 78% | 24% | 99 of 108 | 7.6 s | **$0** |
+
+The local model answered four questions it should have declined, the same four in every
+run. Routing without thinking was nine times faster but opened a ticket for a plain
+question in every run, so routing thinks. Local mode is kept for deployments where questions
+may not go to a cloud model; production stays on Groq.
 
 ## Safety: measured, then fixed in code
 
@@ -280,8 +300,8 @@ results. The specs are private working notes and are not in the repository.
 
 ## Run it locally
 
-Requirements: Docker, [uv](https://docs.astral.sh/uv/), Node 20+ and a Groq API key.
-Gemini is optional.
+Requirements: Docker, [uv](https://docs.astral.sh/uv/), Node 20+ and a Groq API key, or
+Ollama for [local mode](#local-mode-with-no-api-key). Gemini is optional.
 
 ```bash
 cp .env.example .env              # then set GROQ_API_KEY and JWT_SECRET
@@ -316,6 +336,23 @@ cd frontend && npm install && npm run dev  # UI on :5173
 
 Postgres listens on host port 5433. Run the tests with `uv run pytest` and the evaluation
 with `uv run python -m eval.run_eval --label mine --runs 3`.
+
+### Local mode, with no API key
+
+With [Ollama](https://ollama.com) installed and a GPU like the one measured (12 GB: the
+model took 6.3 GB at its 8,192-token context, 9.2 GB with the embedding model), every model
+call can stay on your machine:
+
+```bash
+ollama pull qwen3:8b
+ollama create kb-qwen3 -f ollama/Modelfile   # sets the context to 8,192 tokens
+```
+
+Then set `LLM_PROVIDER=ollama` in `.env` (`GROQ_API_KEY` may stay empty) and start the app
+as above. The Modelfile matters: Ollama's default context of 4,096 tokens cuts long prompts
+from the front without an error, and the context cannot be set through its OpenAI-compatible
+API. `OLLAMA_ROUTER_THINKING=false` makes routing faster but less careful (see r23). The
+evaluation runs the same way with `--provider ollama`; its judge stays on Groq.
 
 To reproduce the recorded demos locally (the agent switching tools, a failing Federal
 Register, a planted instruction stopped by the link filter), follow
@@ -408,6 +445,11 @@ The project followed a written plan. Four of its requirements were changed on pu
   exception" cannot be resolved.
 - One hidden instruction is still followed, and another can still displace the answer (see
   Safety).
+- Local mode declines too little: the 8B model answers some questions from loosely related
+  excerpts instead of saying it has no answer (r23). With the Federal Register down, it says
+  so instead of answering from the knowledge base.
+- In local mode, an answer that fails before its first word is traced under the Groq model's
+  name.
 
 ## Repository layout
 
@@ -420,5 +462,6 @@ The project followed a written plan. Four of its requirements were changed on pu
 | `app/api/` | FastAPI routes: auth, chat (server-sent events), admin |
 | `eval/` | Test set, evaluation runners, judge calibration, results of every round |
 | `frontend/` | React + Vite chat and admin page |
+| `ollama/` | The Modelfile for local mode |
 | `scripts/` | Downloaders, database setup and the demo script ([docs/demo.md](docs/demo.md)) |
 | `tests/` | Unit and API tests |
