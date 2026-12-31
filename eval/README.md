@@ -1610,7 +1610,9 @@ otherwise the same traces.
 **Decision.** Both engines are kept and the hand-written loop stays the default, so
 production does not change and its image does not contain LangGraph. At this size, the
 framework adds nothing the loop lacked and costs about 2.5 ms a request. What it would add
-is what the loop does not have, such as pausing a run for a person and resuming it.
+is what the loop does not have, such as pausing a run for a person and resuming it. That was
+built next, on the LangGraph engine only: a hand-off pauses the run with an interrupt until a
+person replies (see the README, Architecture). It changes no answer, so it is not a round.
 
 ## Quick set in CI
 

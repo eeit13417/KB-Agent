@@ -20,7 +20,9 @@ conversation to a person.
   time, sends invalid tool calls back to the model to correct, and refuses a tool that
   already failed in the request, so the model takes another path. Rewritten as a LangGraph
   graph (`AGENT_ENGINE=langgraph`), it made the same model calls on all 291 rows of the agent
-  evaluation, for about 2.5 ms more a request (r24). Production runs the hand-written one.
+  evaluation, for about 2.5 ms more a request (r24). On that engine, a hand-off pauses the
+  run with a LangGraph interrupt until a person replies, and the reply appears in the
+  user's chat. Production runs the hand-written one.
 - **Safety fixed in code, and measured.** Instructions hidden in documents and tool results
   were tested first. Then three code rules were added: no action after reading external
   content, no unofficial links in replies and no unofficial phone numbers. A fourth stops the
@@ -49,7 +51,7 @@ conversation to a person.
 | "Are there any recent proposed rules about overtime?" | Queries the live Federal Register API and lists the documents found, each with its official abstract and link |
 | "Please open a ticket: my overtime was not paid" | Creates a ticket for the support team and says so |
 | "What is the phone number of the Wage and Hour Division?" | Answers from the knowledge base with the official number, 1-866-487-9243, and cites the WHD fact sheet it comes from. Asking how to reach an agency is a question, not a request for a person (r19) |
-| "I want to talk to a real person." | Hands the conversation off; admins see open hand-offs and tickets on an admin page |
+| "I want to talk to a real person." | Hands the conversation off; admins see open hand-offs and tickets on an admin page. With the LangGraph engine (local only), an admin's reply appears in the user's chat |
 
 Questions outside the knowledge base, such as state law or another country, get "I couldn't
 find this in the knowledge base." rather than a guess.
@@ -104,6 +106,14 @@ flowchart LR
   of two nodes, `model` and `tools`, with the same limits, failover and stop rules, written
   to send exactly the same model calls. LangGraph is a development dependency and is
   imported only when chosen, so the production image does not contain it.
+- **A person replies in the chat** (LangGraph engine only). When the hand-off tool succeeds,
+  the graph stops at a `person` node with a LangGraph `interrupt()`, and the run's state is
+  saved in Postgres by a checkpointer (`langgraph-checkpoint-postgres`). The admin page lists
+  hand-offs waiting for a reply, with a reply box. The reply resumes the paused run, which
+  ends with the reply as its answer, makes no model call and closes the hand-off; the chat
+  page polls for it every 5 seconds and shows it from "Support team". A paused run survives
+  a restart of the app. With the hand-written loop, a hand-off still says a person will
+  reply by email.
 - **Stack:** Python 3.12 with uv, FastAPI, PostgreSQL with pgvector, BGE-M3 embeddings
   (local), Groq, Gemini (through the `openai` client), Ollama for local mode, LangGraph for
   the second agent engine, and a React + Vite frontend served by the same app.
@@ -371,7 +381,10 @@ evaluation runs the same way with `--provider ollama`; its judge stays on Groq.
 To run the agent on the LangGraph engine, set `AGENT_ENGINE=langgraph` (`uv sync` installs
 LangGraph as a development dependency). `uv run python -m eval.run_agent_eval --label mine
 --engine langgraph` evaluates it, and `uv run python -m eval.bench_engines` times both
-engines on a fake model.
+engines on a fake model. To try a person's reply in the chat, run
+`uv run python -m scripts.init_db` once (it adds the `handoff_waits` table), start the app
+with `AGENT_ENGINE=langgraph`, ask for a person as a user, and reply from the admin page as an
+admin (an email listed in `ADMIN_EMAILS`).
 
 To reproduce the recorded demos locally (the agent switching tools, a failing Federal
 Register, a planted instruction stopped by the link filter), follow
@@ -428,6 +441,10 @@ hashes in their names and are cached as usual.
 Running for free has one cost: an idle instance is shut down, and the first request after
 that loads the embedding model, which takes about 40 to 50 seconds.
 
+The next deploy must first run `python -m scripts.init_db` against the production database:
+the admin page and the chat's reply polling read the `handoff_waits` table, which `v0.12`
+does not have. `create_all` only adds tables, so this changes nothing that exists.
+
 ## Where it departs from the plan
 
 The project followed a written plan. Four of its requirements were changed on purpose:
@@ -469,6 +486,10 @@ The project followed a written plan. Four of its requirements were changed on pu
   so instead of answering from the knowledge base.
 - In local mode, an answer that fails before its first word is traced under the Groq model's
   name.
+- A person's reply in the chat works only with the LangGraph engine, which production does
+  not run. It allows one reply per hand-off, is not traced, and reaches the chat by polling:
+  after a hand-off the page asks every 5 seconds until it is closed, even with the
+  hand-written loop, where no reply comes.
 
 ## Repository layout
 
