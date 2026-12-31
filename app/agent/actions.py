@@ -22,6 +22,8 @@ HANDOFF_DESCRIPTION = (
     "or the request is outside what this assistant can do."
 )
 LAST_MESSAGE_LIMIT = 500
+# docs/specs/handoff-interrupt.md: the reply when the run will pause for a person
+HANDOFF_WAIT_MESSAGE = "Handoff #{id} created. A person from the support team will reply here, in this chat."
 
 
 class TicketArgs(pydantic.BaseModel):

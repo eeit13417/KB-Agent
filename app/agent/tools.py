@@ -31,6 +31,8 @@ class ToolPermissionDenied(ToolError):
 class AgentContext:
     user_id: int | None = None
     last_user_message: str = ""
+    # docs/specs/handoff-interrupt.md: set when the run may pause for a person's reply
+    thread_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,9 @@ class Tool:
     # docs/specs/fedreg-reply-from-tool.md: once such a tool has returned ok, the run's answer
     # is its latest result unless a terminal tool ends the run. Not shown to the model.
     replaces_answer: bool = False
+    # docs/specs/handoff-interrupt.md: with a thread id, the graph engine pauses after this tool
+    # returns ok, until a person replies. Not shown to the model.
+    awaits_reply: bool = False
 
     def schema(self) -> dict:
         return {

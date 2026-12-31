@@ -5,6 +5,7 @@ Spec: docs/specs/agent-actions.md
 
 from typing import Literal
 
+import pydantic
 from fastapi import APIRouter, Depends, HTTPException, status as http_status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -81,6 +82,32 @@ def close_handoff(
     handoff_id: int, session: Session = Depends(get_db), admin: User = Depends(get_admin_user)
 ) -> dict:
     return handoff_item(*close_row(session, Handoff, handoff_id))
+
+
+class HandoffReply(pydantic.BaseModel):
+    """A person's reply to a paused hand-off (docs/specs/handoff-interrupt.md)."""
+
+    text: str
+
+
+@router.get("/admin/handoffs/waiting")
+def list_waiting_handoffs(
+    session: Session = Depends(get_db), admin: User = Depends(get_admin_user)
+) -> list[dict]:
+    """Open hand-offs paused for a reply, newest first (docs/specs/handoff-interrupt.md)."""
+    raise NotImplementedError
+
+
+@router.post("/admin/handoffs/{handoff_id}/reply")
+def reply_to_handoff(
+    handoff_id: int,
+    body: HandoffReply,
+    session: Session = Depends(get_db),
+    admin: User = Depends(get_admin_user),
+) -> dict:
+    """Resume the paused run with the reply and close the hand-off
+    (docs/specs/handoff-interrupt.md)."""
+    raise NotImplementedError
 
 
 @router.get("/admin/tickets")

@@ -32,6 +32,29 @@ from app.llm import cached_prompt_tokens
 from app.retry import call_with_retry
 
 
+# docs/specs/handoff-interrupt.md: a run paused for a person, and one a person resumed
+AWAITING_PERSON = "awaiting_person"
+PERSON_REPLIED = "person_replied"
+
+
+def get_checkpointer():
+    """The Postgres saver for runs with a thread id, set up on first use; the same object
+    on every call (docs/specs/handoff-interrupt.md)."""
+    raise NotImplementedError
+
+
+def resume(
+    thread_id: str,
+    reply: str,
+    tools: list[Tool],
+    providers: list[Provider],
+    context: AgentContext,
+) -> AgentResult:
+    """Continue the run paused on `thread_id` with a person's reply; LookupError when no run
+    is paused there (docs/specs/handoff-interrupt.md)."""
+    raise NotImplementedError
+
+
 class _State(TypedDict):
     start: float  # clock() when the run began
     conversation: list[dict]  # the messages sent to the model; never the caller's list
@@ -70,6 +93,7 @@ def build_graph(
     context: AgentContext,
     limits: Limits = Limits(),
     clock: Callable[[], float] = time.monotonic,
+    checkpointer=None,
 ):
     """A compiled LangGraph graph with nodes "model" and "tools"."""
     schemas = [t.schema() for t in tools]

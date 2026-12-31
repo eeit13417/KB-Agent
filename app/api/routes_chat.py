@@ -255,6 +255,13 @@ def chat(request: ChatRequest, session: Session = Depends(get_db), user: User = 
     )
 
 
+@router.get("/handoffs/replies")
+def handoff_replies(session: Session = Depends(get_db), user: User = Depends(get_current_user)) -> list[dict]:
+    """The signed-in user's replied hand-offs, newest reply first
+    (docs/specs/handoff-interrupt.md)."""
+    raise NotImplementedError
+
+
 def _agent_response(
     *,
     route: Route,
