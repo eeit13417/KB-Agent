@@ -112,7 +112,16 @@ def default_providers() -> list[Provider]:
 def agent_runner() -> Callable[..., AgentResult]:
     """loop.run_agent, or graph.run_agent when settings.agent_engine is "langgraph"; read at
     call time, and the graph engine imported only then (docs/specs/langgraph-engine.md)."""
-    raise NotImplementedError
+    if settings.agent_engine != "langgraph":
+        return run_agent
+    try:
+        from app.agent import graph
+    except ImportError as exc:
+        raise RuntimeError(
+            "AGENT_ENGINE=langgraph needs the langgraph package, a dev dependency: "
+            "run `uv sync` (without --no-dev)."
+        ) from exc
+    return graph.run_agent
 
 
 def router_limits() -> Limits:
@@ -141,7 +150,7 @@ def route_message(
         {"role": "system", "content": ROUTER_PROMPT},
         {"role": "user", "content": query},
     ]
-    result = run_agent(messages, tools, providers, context, limits)
+    result = agent_runner()(messages, tools, providers, context, limits)
     tool_steps = [s for s in result.steps if s.kind == "tool"]
 
     if result.stop_reason == "terminal_tool" and result.answer == RAG_MARKER:

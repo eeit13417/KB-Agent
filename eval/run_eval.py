@@ -152,6 +152,7 @@ def cached_call(kind: str, payload: dict, call, run: int = 1) -> dict:
     for attempt in range(4):
         try:
             result = call()
+            NEW_CALLS[kind] += 1  # a cache miss that made a real call
             break
         except (RateLimitError, openai.RateLimitError) as exc:
             if any(marker in str(exc) for marker in ("per day", "PerDay", "TPD")):
