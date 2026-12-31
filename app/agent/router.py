@@ -109,6 +109,12 @@ def default_providers() -> list[Provider]:
     return providers
 
 
+def agent_runner() -> Callable[..., AgentResult]:
+    """loop.run_agent, or graph.run_agent when settings.agent_engine is "langgraph"; read at
+    call time, and the graph engine imported only then (docs/specs/langgraph-engine.md)."""
+    raise NotImplementedError
+
+
 def router_limits() -> Limits:
     """ROUTER_LIMITS, with timeout_s = settings.ollama_timeout_s in local mode
     (docs/specs/ollama-local.md)."""

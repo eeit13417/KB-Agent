@@ -36,6 +36,7 @@ judge stays on Groq (docs/specs/ollama-local.md).
 """
 
 import argparse
+import collections
 import csv
 import dataclasses
 import hashlib
@@ -69,6 +70,8 @@ from eval.metrics import document_hit, parse_sources, query_cost, source_hit, su
 
 EVAL = pathlib.Path("eval")
 CACHE = EVAL / ".cache"
+# Calls cached_call made because the cache had no entry, by kind (docs/specs/langgraph-engine.md)
+NEW_CALLS: collections.Counter = collections.Counter()
 RESULTS = EVAL / "results"
 ROUNDS = RESULTS / "rounds.md"
 

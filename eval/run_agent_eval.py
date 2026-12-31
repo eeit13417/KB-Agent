@@ -326,6 +326,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="the routing and answer model's provider (default groq)")
     parser.add_argument("--first-run", type=_positive_int, default=1,
                         help="number of the first run (default 1); a new number makes fresh calls")
+    parser.add_argument("--engine", choices=("loop", "langgraph"), default="loop",
+                        help="the agent engine (default loop; docs/specs/langgraph-engine.md)")
     return parser.parse_args(argv)
 
 
