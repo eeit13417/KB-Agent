@@ -92,3 +92,22 @@ export function listOpen(token, kind) {
 export function closeItem(token, kind, id) {
   return authorized(token, `/admin/${kind}/${id}/close`, { method: "POST" });
 }
+
+// Open hand-offs whose agent run is paused until a person replies (AGENT_ENGINE=langgraph).
+export function listWaitingHandoffs(token) {
+  return authorized(token, "/admin/handoffs/waiting");
+}
+
+// Resumes the paused run with the reply and closes the hand-off.
+export function replyToHandoff(token, id, text) {
+  return authorized(token, `/admin/handoffs/${id}/reply`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
+}
+
+// The signed-in user's hand-offs that a person has replied to, newest reply first.
+export function listHandoffReplies(token) {
+  return authorized(token, "/handoffs/replies");
+}

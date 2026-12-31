@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { streamChat } from "./api";
+import { listHandoffReplies, streamChat } from "./api";
 import Answer from "./Answer";
 
 // Earlier questions sent with each question, so the server can resolve "it" or "that".
@@ -30,6 +30,13 @@ function stepLine(step) {
   return step.outcome === "ok" ? label : `${label} (failed: ${step.outcome})`;
 }
 
+// docs/specs/handoff-interrupt.md: after a hand-off, ask for a person's reply this often.
+const REPLY_POLL_MS = 5000;
+
+function handedOff(steps) {
+  return steps.some((step) => step.tool === "handoff_to_human" && step.outcome === "ok");
+}
+
 // onAdmin: opens the admin page; null for users who are not admins.
 export default function Chat({ token, onLogout, onAdmin }) {
   const [messages, setMessages] = useState([]);
@@ -37,6 +44,41 @@ export default function Chat({ token, onLogout, onAdmin }) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const bottomRef = useRef(null);
+  // Set once a hand-off succeeds; the page then polls for replies until it is closed.
+  const [awaitingReply, setAwaitingReply] = useState(false);
+
+  useEffect(() => {
+    if (!awaitingReply) return;
+    // Replies that exist when polling starts are not shown: only those that arrive after.
+    let seen = null;
+    let stopped = false;
+
+    async function poll() {
+      try {
+        const replies = await listHandoffReplies(token);
+        if (stopped) return;
+        if (seen === null) {
+          seen = new Set(replies.map((reply) => reply.handoff_id));
+          return;
+        }
+        // Oldest first, so several new replies appear in the order they were written.
+        const fresh = replies.filter((reply) => !seen.has(reply.handoff_id)).reverse();
+        for (const reply of fresh) seen.add(reply.handoff_id);
+        if (fresh.length > 0) {
+          setMessages((prev) => [...prev, ...fresh.map((reply) => ({ role: "support", text: reply.reply }))]);
+        }
+      } catch {
+        // A failed poll is retried on the next tick.
+      }
+    }
+
+    poll();
+    const timer = setInterval(poll, REPLY_POLL_MS);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [awaitingReply, token]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -60,7 +102,10 @@ export default function Chat({ token, onLogout, onAdmin }) {
     try {
       await streamChat(token, question, previousQuestions, {
         onQuery: (query) => updateLast((last) => ({ ...last, query })),
-        onSteps: (steps) => updateLast((last) => ({ ...last, steps })),
+        onSteps: (steps) => {
+          updateLast((last) => ({ ...last, steps }));
+          if (handedOff(steps)) setAwaitingReply(true);
+        },
         onCitations: setCitations,
         onToken: (text) => updateLast((last) => ({ ...last, text: last.text + text })),
       });
@@ -118,6 +163,11 @@ export default function Chat({ token, onLogout, onAdmin }) {
                     ) : (
                       <span className="typing">···</span>
                     )}
+                  </>
+                ) : message.role === "support" ? (
+                  <>
+                    <span className="support-label">Support team</span>
+                    {message.text}
                   </>
                 ) : (
                   message.text

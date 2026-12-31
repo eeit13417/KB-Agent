@@ -11,7 +11,7 @@ from pydantic import Field
 from sqlalchemy.orm import Session
 
 from app.agent.tools import AgentContext, Tool, ToolPermissionDenied
-from app.models import OPEN, Handoff, Ticket
+from app.models import OPEN, Handoff, HandoffWait, Ticket
 
 TICKET_DESCRIPTION = (
     "Record a complaint or a request for follow-up for the support team, "
@@ -80,7 +80,12 @@ def handoff_tool(session_factory: Callable[[], Session]) -> Tool:
             raise ToolPermissionDenied("Handing off needs a signed-in user.")
         with session_factory() as session:
             handoff = create_handoff(session, context.user_id, args.reason, context.last_user_message)
-            return f"Handoff #{handoff.id} created. A person from the support team will reply by email."
+            if context.thread_id is None:
+                return f"Handoff #{handoff.id} created. A person from the support team will reply by email."
+            # docs/specs/handoff-interrupt.md: the run pauses on this thread until a person replies.
+            session.add(HandoffWait(handoff_id=handoff.id, thread_id=context.thread_id))
+            session.commit()
+            return HANDOFF_WAIT_MESSAGE.format(id=handoff.id)
 
     return Tool(
         name="handoff_to_human",
@@ -88,4 +93,5 @@ def handoff_tool(session_factory: Callable[[], Session]) -> Tool:
         args_model=HandoffArgs,
         handler=handler,
         side_effects=True,
+        awaits_reply=True,
     )
